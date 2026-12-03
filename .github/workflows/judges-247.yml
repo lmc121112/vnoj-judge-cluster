@@ -2,8 +2,6 @@ name: VNOJ 20 Judges Cluster 24/7
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 */6 * * *'
 
 permissions:
   actions: write
@@ -40,11 +38,13 @@ jobs:
           git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" /problems
 
       - name: Launch 5 Judges (Protocol v2) for 5h40m
+        id: run_step
         env:
           BRIDGE_HOST: ${{ secrets.BRIDGE_HOST }}
           BRIDGE_PORT: ${{ secrets.BRIDGE_PORT }}
           TAILNET_DOMAIN: ${{ secrets.TAILNET_DOMAIN }}
         run: |
+          SECONDS=0
           docker run --rm --network host --privileged \
             --entrypoint /bin/bash \
             --dns=100.100.100.100 \
@@ -70,9 +70,10 @@ jobs:
               done
               wait
             ' || true
+          echo "elapsed=$SECONDS" >> "$GITHUB_OUTPUT"
 
       - name: Trigger Next 24/7 Relay Session
-        if: matrix.group.name == 'g1' && always()
+        if: matrix.group.name == 'g1' && !cancelled() && steps.run_step.outputs.elapsed >= 18000
         run: |
           curl -s -X POST \
             -H "Accept: application/vnd.github+json" \
