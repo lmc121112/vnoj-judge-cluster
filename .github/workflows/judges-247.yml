@@ -55,7 +55,7 @@ jobs:
             -e BRIDGE_PORT="$BRIDGE_PORT" \
             dmoj/runtimes-tier2:latest \
             -c '
-              pip3 install -q git+https://github.com/DMOJ/judge-server.git
+              pip3 install --break-system-packages -q git+https://github.com/DMOJ/judge-server.git
               mkdir -p /configs
               IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
               for ITEM in "${LIST[@]}"; do
