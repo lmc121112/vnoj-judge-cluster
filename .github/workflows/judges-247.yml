@@ -55,9 +55,11 @@ jobs:
           USER root
           RUN apt-get update -qq && \
               apt-get install -y -qq --no-install-recommends git gcc g++ python3-dev libseccomp-dev && \
+              rm -rf /judge && \
+              git clone --depth 1 https://github.com/DMOJ/judge-server.git /judge && \
               PIP_BIN=$( [ -x /env/bin/pip3 ] && echo /env/bin/pip3 || echo pip3 ) && \
               $PIP_BIN uninstall -y dmoj 2>/dev/null || true && \
-              $PIP_BIN install --no-cache-dir --force-reinstall git+https://github.com/DMOJ/judge-server.git && \
+              $PIP_BIN install --no-cache-dir -e /judge && \
               rm -rf /var/lib/apt/lists/*
           EOF
           docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
@@ -70,19 +72,19 @@ jobs:
           TAILNET_DOMAIN: ${{ secrets.TAILNET_DOMAIN }}
         run: |
           SECONDS=0
+          TARGET_IP=$(getent ahostsv4 "$BRIDGE_HOST" | awk 'NR==1{print $1}')
+          TARGET_IP="${TARGET_IP:-$BRIDGE_HOST}"
           for CFG in configs/*.yml; do
             J_NAME=$(basename "$CFG" .yml)
-            echo "Starting ${J_NAME} -> ${BRIDGE_HOST}:${BRIDGE_PORT}..."
+            echo "Starting ${J_NAME} -> ${TARGET_IP}:${BRIDGE_PORT}..."
             timeout 20400 docker run --rm \
               --name "judge-${J_NAME}" \
               --network host \
               --cap-add=SYS_PTRACE \
-              --dns=100.100.100.100 \
-              --dns-search="$TAILNET_DOMAIN" \
               -v /problems:/problems:ro \
               -v "$PWD/configs:/configs:ro" \
               vnoj-judge-v2:local \
-              run -p "$BRIDGE_PORT" -c "/configs/${J_NAME}.yml" "$BRIDGE_HOST" &
+              run -p "$BRIDGE_PORT" -c "/configs/${J_NAME}.yml" "$TARGET_IP" &
             sleep 1
           done
           wait || true
