@@ -50,12 +50,14 @@ jobs:
             --dns=100.100.100.100 \
             --dns-search="$TAILNET_DOMAIN" \
             -v /problems:/problems:ro \
+            -e PIP_BREAK_SYSTEM_PACKAGES=1 \
             -e JUDGES_CONFIG="$JUDGES_CONFIG" \
             -e BRIDGE_HOST="$BRIDGE_HOST" \
             -e BRIDGE_PORT="$BRIDGE_PORT" \
             dmoj/runtimes-tier2:latest \
             -c '
-              pip3 install --break-system-packages -q git+https://github.com/DMOJ/judge-server.git
+              apt-get update -qq && apt-get install -y -qq git g++ python3-dev libseccomp-dev >/dev/null
+              pip3 install -q git+https://github.com/DMOJ/judge-server.git
               mkdir -p /configs
               IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
               for ITEM in "${LIST[@]}"; do
