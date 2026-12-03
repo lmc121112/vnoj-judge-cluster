@@ -61,6 +61,7 @@ jobs:
               rm -rf /judge && \
               git clone --depth 1 https://github.com/DMOJ/judge-server.git /judge && \
               cp -rn /tmp/vnoj-executors/* /judge/dmoj/executors/ 2>/dev/null || true && \
+              rm -f /judge/dmoj/executors/SCRATCH.py /tmp/vnoj-executors/SCRATCH.py && \
               rm -rf /tmp/vnoj-executors && \
               cd /judge && \
               python3 -m pip install --no-cache-dir --break-system-packages --force-reinstall . && \
@@ -79,7 +80,10 @@ jobs:
         run: |
           SECONDS=0
           TARGET_IP=$(getent ahostsv4 "$BRIDGE_HOST" | awk 'NR==1{print $1}')
-          TARGET_IP="${TARGET_IP:-$BRIDGE_HOST}"
+          if [ -z "$TARGET_IP" ]; then
+            TARGET_IP=$(tailscale ip -4 "$BRIDGE_HOST" 2>/dev/null || echo "$BRIDGE_HOST")
+          fi
+          echo "Resolved Bridge Target: ${TARGET_IP}:${BRIDGE_PORT}"
           for CFG in configs/*.yml; do
             J_NAME=$(basename "$CFG" .yml)
             echo "Starting ${J_NAME} -> ${TARGET_IP}:${BRIDGE_PORT}..."
