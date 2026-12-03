@@ -42,9 +42,12 @@ jobs:
           cat << 'EOF' > Dockerfile.judge
           FROM vnoj/judge-tiervnoj:latest
           USER root
-          RUN PIP_BIN=$( [ -x /env/bin/pip3 ] && echo /env/bin/pip3 || echo pip3 ) && \
+          RUN apt-get update -qq && \
+              apt-get install -y -qq --no-install-recommends git gcc g++ python3-dev libseccomp-dev && \
+              PIP_BIN=$( [ -x /env/bin/pip3 ] && echo /env/bin/pip3 || echo pip3 ) && \
               $PIP_BIN uninstall -y dmoj 2>/dev/null || true && \
-              $PIP_BIN install --no-cache-dir --force-reinstall git+https://github.com/DMOJ/judge-server.git
+              $PIP_BIN install --no-cache-dir --force-reinstall git+https://github.com/DMOJ/judge-server.git && \
+              rm -rf /var/lib/apt/lists/*
           EOF
           docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
 
