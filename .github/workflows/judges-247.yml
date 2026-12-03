@@ -57,7 +57,7 @@ jobs:
             dmoj/runtimes-tier2:latest \
             -c '
               apt-get update -qq && apt-get install -y -qq git g++ python3-dev libseccomp-dev >/dev/null
-              pip3 install -q git+https://github.com/DMOJ/judge-server.git
+              pip3 install -q git+https://github.com/VNOI-Admin/judge-server.git
               useradd -m -s /bin/bash judge
               mkdir -p /configs
               IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
