@@ -1,4 +1,4 @@
-name: VNOJ 20 Judges Cluster 24/7
+name: VNOJ 20 Judges Cluster 24/7 (Tier 2)
 
 on:
   workflow_dispatch:
@@ -48,58 +48,44 @@ jobs:
             printf "id: %s\nkey: %s\nproblem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" "$J_NAME" "$J_KEY" > "configs/${J_NAME}.yml"
           done
 
-      - name: Build Local VNOJ (with Themis) + Protocol v2 Image
+      - name: Build Tier 2 Judge Image (Protocol v2)
         run: |
           cat << 'EOF' > Dockerfile.judge
-          FROM vnoj/judge-tiervnoj:latest
+          FROM dmoj/runtimes-tier2:latest
           USER root
           RUN apt-get update -qq && \
-              apt-get install -y -qq --no-install-recommends git gcc g++ python3-dev libseccomp-dev && \
-              mkdir -p /tmp/vnoj-executors && \
-              cp -rn /judge/dmoj/executors/* /tmp/vnoj-executors/ 2>/dev/null || true && \
-              find / -maxdepth 6 \( -path "*site-packages*dmoj*" -o -path "*dist-packages*dmoj*" \) -exec rm -rf {} + 2>/dev/null || true && \
+              apt-get install -y -qq --no-install-recommends git python3-pip python3-dev && \
               rm -rf /judge && \
               git clone --depth 1 https://github.com/DMOJ/judge-server.git /judge && \
-              cp -rn /tmp/vnoj-executors/* /judge/dmoj/executors/ 2>/dev/null || true && \
-              rm -f /judge/dmoj/executors/SCRATCH.py /tmp/vnoj-executors/SCRATCH.py && \
-              rm -rf /tmp/vnoj-executors && \
               cd /judge && \
-              python3 -m pip install --no-cache-dir --break-system-packages --force-reinstall . && \
-              if [ -x /env/bin/python3 ]; then /env/bin/python3 -m pip install --no-cache-dir --force-reinstall .; fi && \
-              (id -u judge >/dev/null 2>&1 || useradd -m -s /bin/bash judge) && \
+              python3 -m pip install --no-cache-dir --break-system-packages . || python3 -m pip install --no-cache-dir . && \
               chown -R judge:judge /judge && \
               rm -rf /var/lib/apt/lists/*
           EOF
-          docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
+          docker build -t dmoj-tier2-v2:local -f Dockerfile.judge .
 
-      - name: Launch 5 Judges (Protocol v2 + VNOJ Themis) for 5h40m
+      - name: Launch 5 Judges (Tier 2 - Protocol v2) for 5h40m
         id: run_step
         env:
           BRIDGE_HOST: ${{ secrets.BRIDGE_HOST }}
           BRIDGE_PORT: ${{ secrets.BRIDGE_PORT }}
         run: |
           SECONDS=0
-          # Cắt sạch mọi khoảng trắng, dấu xuống dòng \r \n thừa trong secrets
           CLEAN_HOST=$(printf '%s' "$BRIDGE_HOST" | tr -d '[:space:]')
           CLEAN_PORT=$(printf '%s' "$BRIDGE_PORT" | tr -d '[:space:]')
 
-          # Nếu CLEAN_HOST chưa phải là IPv4 (dạng x.x.x.x), tiến hành phân giải sang IP
           if [[ "$CLEAN_HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             TARGET_IP="$CLEAN_HOST"
           else
-            # 1. Thử phân giải qua hệ thống DNS / MagicDNS
             TARGET_IP=$(getent ahostsv4 "$CLEAN_HOST" | awk 'NR==1{print $1}')
-            
-            # 2. Nếu thất bại, tìm trực tiếp trong danh sách peer của Tailscale
             if [ -z "$TARGET_IP" ]; then
               SHORT_NAME="${CLEAN_HOST%%.*}"
               TARGET_IP=$(tailscale status | awk -v h="$SHORT_NAME" '$2 == h {print $1; exit}')
             fi
           fi
 
-          # Kiểm tra chắc chắn TARGET_IP là IPv4 hợp lệ trước khi chạy Docker
           if [[ ! "$TARGET_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Không thể phân giải BRIDGE_HOST sang IPv4 hợp lệ! Kiểm tra lại secret BRIDGE_HOST hoặc đảm bảo server đang online trên Tailscale."
+            echo "::error::Không thể phân giải BRIDGE_HOST sang IPv4 hợp lệ!"
             tailscale status
             exit 1
           fi
@@ -114,10 +100,10 @@ jobs:
               --network host \
               --cap-add=SYS_PTRACE \
               --user judge \
-              --entrypoint dmoj \
+              --entrypoint /usr/local/bin/dmoj \
               -v /problems:/problems:ro \
               -v "$PWD/configs:/configs:ro" \
-              vnoj-judge-v2:local \
+              dmoj-tier2-v2:local \
               -p "$CLEAN_PORT" -c "/configs/${J_NAME}.yml" "$TARGET_IP" &
             sleep 1
           done
