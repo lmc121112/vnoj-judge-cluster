@@ -37,6 +37,17 @@ jobs:
           sudo chmod -R 777 /problems
           git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" /problems
 
+      - name: Build Local VNOJ + Protocol v2 Image
+        run: |
+          cat << 'EOF' > Dockerfile.judge
+          FROM vnoj/judge-tiervnoj:latest
+          USER root
+          RUN PIP_BIN=$( [ -x /env/bin/pip3 ] && echo /env/bin/pip3 || echo pip3 ) && \
+              $PIP_BIN uninstall -y dmoj 2>/dev/null || true && \
+              $PIP_BIN install --no-cache-dir --force-reinstall git+https://github.com/DMOJ/judge-server.git
+          EOF
+          docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
+
       - name: Launch 5 Judges (Protocol v2) for 5h40m
         id: run_step
         env:
@@ -45,34 +56,23 @@ jobs:
           TAILNET_DOMAIN: ${{ secrets.TAILNET_DOMAIN }}
         run: |
           SECONDS=0
-          docker run --rm --network host --privileged \
-            --entrypoint /bin/bash \
-            --dns=100.100.100.100 \
-            --dns-search="$TAILNET_DOMAIN" \
-            -v /problems:/problems:ro \
-            -e PIP_BREAK_SYSTEM_PACKAGES=1 \
-            -e JUDGES_CONFIG="$JUDGES_CONFIG" \
-            -e BRIDGE_HOST="$BRIDGE_HOST" \
-            -e BRIDGE_PORT="$BRIDGE_PORT" \
-            dmoj/runtimes-tier2:latest \
-            -c '
-              apt-get update -qq && apt-get install -y -qq git g++ python3-dev libseccomp-dev cython3 >/dev/null
-              pip3 uninstall -y dmoj 2>/dev/null || true
-              pip3 install --no-cache-dir --force-reinstall git+https://github.com/DMOJ/judge-server.git
-              useradd -m -s /bin/bash judge 2>/dev/null || true
-              mkdir -p /configs
-              IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
-              for ITEM in "${LIST[@]}"; do
-                J_NAME="${ITEM%%:*}"
-                J_KEY="${ITEM#*:}"
-                printf "id: %s\nkey: %s\nproblem_storage_globs:\n  - /problems/*\n" "$J_NAME" "$J_KEY" > "/configs/${J_NAME}.yml"
-                chown judge:judge "/configs/${J_NAME}.yml"
-                echo "Starting ${J_NAME} -> ${BRIDGE_HOST}:${BRIDGE_PORT}..."
-                su -s /bin/bash judge -c "timeout 20400 dmoj -c \"/configs/${J_NAME}.yml\" \"$BRIDGE_HOST\" -p \"$BRIDGE_PORT\"" &
-                sleep 1
-              done
-              wait
-            ' || true
+          IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
+          for ITEM in "${LIST[@]}"; do
+            J_NAME="${ITEM%%:*}"
+            J_KEY="${ITEM#*:}"
+            echo "Starting ${J_NAME} -> ${BRIDGE_HOST}:${BRIDGE_PORT}..."
+            timeout 20400 docker run --rm \
+              --name "judge-${J_NAME}" \
+              --network host \
+              --cap-add=SYS_PTRACE \
+              --dns=100.100.100.100 \
+              --dns-search="$TAILNET_DOMAIN" \
+              -v /problems:/problems:ro \
+              vnoj-judge-v2:local \
+              run -p "$BRIDGE_PORT" "$BRIDGE_HOST" "$J_NAME" "$J_KEY" &
+            sleep 1
+          done
+          wait || true
           echo "elapsed=$SECONDS" >> "$GITHUB_OUTPUT"
 
       - name: Trigger Next 24/7 Relay Session
