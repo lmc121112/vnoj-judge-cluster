@@ -1,0 +1,78 @@
+name: VNOJ 20 Judges Cluster 24/7
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  run-judges:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - { name: "g1", secret_key: "GROUP_1_CONFIG" }
+          - { name: "g2", secret_key: "GROUP_2_CONFIG" }
+          - { name: "g3", secret_key: "GROUP_3_CONFIG" }
+          - { name: "g4", secret_key: "GROUP_4_CONFIG" }
+
+    env:
+      JUDGES_CONFIG: ${{ secrets[matrix.group.secret_key] }}
+
+    steps:
+      - name: Connect Tailscale Personal Network
+        uses: tailscale/github-action@v2
+        with:
+          oauth-client-id: ""
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          args: --hostname=gha-judge-${{ matrix.group.name }} --accept-routes
+
+      - name: Clone Problem Test Cases
+        run: |
+          sudo mkdir -p /problems
+          sudo chmod -R 777 /problems
+          git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" /problems
+
+      - name: Launch 5 Judges (Protocol v2) for 5h40m
+        env:
+          BRIDGE_HOST: ${{ secrets.BRIDGE_HOST }}
+          BRIDGE_PORT: ${{ secrets.BRIDGE_PORT }}
+          TAILNET_DOMAIN: ${{ secrets.TAILNET_DOMAIN }}
+        run: |
+          docker run --rm --network host --privileged \
+            --dns=100.100.100.100 \
+            --dns-search="$TAILNET_DOMAIN" \
+            -v /problems:/problems:ro \
+            -e JUDGES_CONFIG="$JUDGES_CONFIG" \
+            -e BRIDGE_HOST="$BRIDGE_HOST" \
+            -e BRIDGE_PORT="$BRIDGE_PORT" \
+            dmoj/runtimes-tier2:latest \
+            bash -c '
+              pip3 install -q git+https://github.com/DMOJ/judge-server.git
+              mkdir -p /configs
+              IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
+              for ITEM in "${LIST[@]}"; do
+                J_NAME="${ITEM%%:*}"
+                J_KEY="${ITEM#*:}"
+                printf "id: %s\nkey: %s\nproblem_storage_globs:\n  - /problems/*\n" "$J_NAME" "$J_KEY" > "/configs/${J_NAME}.yml"
+                echo "Starting ${J_NAME} -> ${BRIDGE_HOST}:${BRIDGE_PORT}..."
+                timeout 20400 dmoj -c "/configs/${J_NAME}.yml" "$BRIDGE_HOST" -p "$BRIDGE_PORT" &
+                sleep 1
+              done
+              wait
+            ' || true
+
+      - name: Trigger Next 24/7 Relay Session
+        if: matrix.group.name == 'g1' && always()
+        run: |
+          curl -s -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/judges-247.yml/dispatches" \
+            -d '{"ref":"main"}'
