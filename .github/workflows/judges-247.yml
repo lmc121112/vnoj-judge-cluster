@@ -56,9 +56,10 @@ jobs:
             -e BRIDGE_PORT="$BRIDGE_PORT" \
             dmoj/runtimes-tier2:latest \
             -c '
-              apt-get update -qq && apt-get install -y -qq git g++ python3-dev libseccomp-dev >/dev/null
-              pip3 install -q git+https://github.com/VNOI-Admin/judge-server.git
-              useradd -m -s /bin/bash judge
+              apt-get update -qq && apt-get install -y -qq git g++ python3-dev libseccomp-dev cython3 >/dev/null
+              pip3 uninstall -y dmoj 2>/dev/null || true
+              pip3 install --no-cache-dir --force-reinstall git+https://github.com/VNOI-Admin/judge-server.git
+              useradd -m -s /bin/bash judge 2>/dev/null || true
               mkdir -p /configs
               IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
               for ITEM in "${LIST[@]}"; do
