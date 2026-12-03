@@ -58,14 +58,16 @@ jobs:
             -c '
               apt-get update -qq && apt-get install -y -qq git g++ python3-dev libseccomp-dev >/dev/null
               pip3 install -q git+https://github.com/DMOJ/judge-server.git
+              useradd -m -s /bin/bash judge
               mkdir -p /configs
               IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
               for ITEM in "${LIST[@]}"; do
                 J_NAME="${ITEM%%:*}"
                 J_KEY="${ITEM#*:}"
                 printf "id: %s\nkey: %s\nproblem_storage_globs:\n  - /problems/*\n" "$J_NAME" "$J_KEY" > "/configs/${J_NAME}.yml"
+                chown judge:judge "/configs/${J_NAME}.yml"
                 echo "Starting ${J_NAME} -> ${BRIDGE_HOST}:${BRIDGE_PORT}..."
-                timeout 20400 dmoj -c "/configs/${J_NAME}.yml" "$BRIDGE_HOST" -p "$BRIDGE_PORT" &
+                su -s /bin/bash judge -c "timeout 20400 dmoj -c \"/configs/${J_NAME}.yml\" \"$BRIDGE_HOST\" -p \"$BRIDGE_PORT\"" &
                 sleep 1
               done
               wait
