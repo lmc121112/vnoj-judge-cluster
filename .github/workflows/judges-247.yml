@@ -79,14 +79,36 @@ jobs:
           BRIDGE_PORT: ${{ secrets.BRIDGE_PORT }}
         run: |
           SECONDS=0
-          TARGET_IP=$(getent ahostsv4 "$BRIDGE_HOST" | awk 'NR==1{print $1}')
-          if [ -z "$TARGET_IP" ]; then
-            TARGET_IP=$(tailscale ip -4 "$BRIDGE_HOST" 2>/dev/null || echo "$BRIDGE_HOST")
+          # Cắt sạch mọi khoảng trắng, dấu xuống dòng \r \n thừa trong secrets
+          CLEAN_HOST=$(printf '%s' "$BRIDGE_HOST" | tr -d '[:space:]')
+          CLEAN_PORT=$(printf '%s' "$BRIDGE_PORT" | tr -d '[:space:]')
+
+          # Nếu CLEAN_HOST chưa phải là IPv4 (dạng x.x.x.x), tiến hành phân giải sang IP
+          if [[ "$CLEAN_HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            TARGET_IP="$CLEAN_HOST"
+          else
+            # 1. Thử phân giải qua hệ thống DNS / MagicDNS
+            TARGET_IP=$(getent ahostsv4 "$CLEAN_HOST" | awk 'NR==1{print $1}')
+            
+            # 2. Nếu thất bại, tìm trực tiếp trong danh sách peer của Tailscale
+            if [ -z "$TARGET_IP" ]; then
+              SHORT_NAME="${CLEAN_HOST%%.*}"
+              TARGET_IP=$(tailscale status | awk -v h="$SHORT_NAME" '$2 == h {print $1; exit}')
+            fi
           fi
-          echo "Resolved Bridge Target: ${TARGET_IP}:${BRIDGE_PORT}"
+
+          # Kiểm tra chắc chắn TARGET_IP là IPv4 hợp lệ trước khi chạy Docker
+          if [[ ! "$TARGET_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Không thể phân giải BRIDGE_HOST sang IPv4 hợp lệ! Kiểm tra lại secret BRIDGE_HOST hoặc đảm bảo server đang online trên Tailscale."
+            tailscale status
+            exit 1
+          fi
+
+          echo "Target validated (IPv4 format OK), port: ${CLEAN_PORT}"
+
           for CFG in configs/*.yml; do
             J_NAME=$(basename "$CFG" .yml)
-            echo "Starting ${J_NAME} -> ${TARGET_IP}:${BRIDGE_PORT}..."
+            echo "Starting ${J_NAME}..."
             timeout 20400 docker run --rm \
               --name "judge-${J_NAME}" \
               --network host \
@@ -96,7 +118,7 @@ jobs:
               -v /problems:/problems:ro \
               -v "$PWD/configs:/configs:ro" \
               vnoj-judge-v2:local \
-              -p "$BRIDGE_PORT" -c "/configs/${J_NAME}.yml" "$TARGET_IP" &
+              -p "$CLEAN_PORT" -c "/configs/${J_NAME}.yml" "$TARGET_IP" &
             sleep 1
           done
           wait || true
