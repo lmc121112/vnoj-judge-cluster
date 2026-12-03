@@ -43,28 +43,27 @@ jobs:
           mkdir -p configs
           IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
           for ITEM in "${LIST[@]}"; do
-            J_NAME="${ITEM%%:*}"
-            J_KEY="${ITEM#*:}"
-            printf "id: %s\nkey: %s\nproblem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" "$J_NAME" "$J_KEY" > "configs/${J_NAME}.yml"
+            J_NAME=$(printf '%s' "${ITEM%%:*}" | tr -d '[:space:]')
+            J_KEY=$(printf '%s' "${ITEM#*:}" | tr -d '[:space:]')
+            printf "id: '%s'\nkey: '%s'\nproblem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" "$J_NAME" "$J_KEY" > "configs/${J_NAME}.yml"
           done
 
-      - name: Build Tier 2 Judge Image (Protocol v2)
+      - name: Build Tier 2 Judge Image (VNOJ Compatible)
         run: |
           cat << 'EOF' > Dockerfile.judge
           FROM dmoj/runtimes-tier2:latest
           USER root
           RUN apt-get update -qq && \
-              apt-get install -y -qq --no-install-recommends git python3-pip python3-dev && \
-              rm -rf /judge && \
-              git clone --depth 1 https://github.com/DMOJ/judge-server.git /judge && \
-              cd /judge && \
-              python3 -m pip install --no-cache-dir --break-system-packages . || python3 -m pip install --no-cache-dir . && \
-              chown -R judge:judge /judge && \
+              apt-get install -y -qq --no-install-recommends git python3-venv python3-dev && \
+              python3 -m venv /opt/vnoj-env && \
+              /opt/vnoj-env/bin/pip install --upgrade "pip<25" "setuptools<75" wheel && \
+              git clone --depth 1 https://github.com/VNOI-Admin/judge-server.git /opt/judge-src && \
+              /opt/vnoj-env/bin/pip install --no-cache-dir /opt/judge-src && \
               rm -rf /var/lib/apt/lists/*
           EOF
-          docker build -t dmoj-tier2-v2:local -f Dockerfile.judge .
+          docker build -t vnoj-tier2:local -f Dockerfile.judge .
 
-      - name: Launch 5 Judges (Tier 2 - Protocol v2) for 5h40m
+      - name: Launch 5 Judges (Tier 2 - VNOJ) for 5h40m
         id: run_step
         env:
           BRIDGE_HOST: ${{ secrets.BRIDGE_HOST }}
@@ -100,10 +99,10 @@ jobs:
               --network host \
               --cap-add=SYS_PTRACE \
               --user judge \
-              --entrypoint /usr/local/bin/dmoj \
+              --entrypoint /opt/vnoj-env/bin/dmoj \
               -v /problems:/problems:ro \
               -v "$PWD/configs:/configs:ro" \
-              dmoj-tier2-v2:local \
+              vnoj-tier2:local \
               -p "$CLEAN_PORT" -c "/configs/${J_NAME}.yml" "$TARGET_IP" &
             sleep 1
           done
