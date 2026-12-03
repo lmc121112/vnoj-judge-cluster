@@ -56,13 +56,13 @@ jobs:
           RUN apt-get update -qq && \
               apt-get install -y -qq --no-install-recommends git python3-venv python3-dev && \
               python3 -m venv /opt/vnoj-env && \
-              /opt/vnoj-env/bin/pip install --upgrade "pip<25" "setuptools<75" wheel && \
+              /opt/vnoj-env/bin/pip install --upgrade "pip<25" "setuptools<75" wheel "Cython<3" && \
               git clone https://github.com/VNOI-Admin/judge-server.git /opt/judge-src && \
               cd /opt/judge-src && \
               COMPAT_COMMIT=$(git log --grep="SIZE_PACK\|protocol v2\|judgeserver" -i --format="%H" -n 1 dmoj/packet.py) && \
               if [ -n "$COMPAT_COMMIT" ]; then git checkout "${COMPAT_COMMIT}~1"; else git checkout "$(git rev-list -n 1 --before="2023-06-01" HEAD)"; fi && \
               git submodule update --init --recursive && \
-              /opt/vnoj-env/bin/pip install --no-cache-dir /opt/judge-src && \
+              /opt/vnoj-env/bin/pip install --no-build-isolation --no-cache-dir /opt/judge-src && \
               rm -rf /var/lib/apt/lists/*
           EOF
           docker build -t vnoj-tier2:local -f Dockerfile.judge .
