@@ -36,6 +36,17 @@ jobs:
           sudo mkdir -p /problems
           sudo chmod -R 777 /problems
           git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" /problems
+          echo "Found init.yml count: $(find /problems -name 'init.yml' | wc -l)"
+
+      - name: Prepare Judge Configs
+        run: |
+          mkdir -p configs
+          IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
+          for ITEM in "${LIST[@]}"; do
+            J_NAME="${ITEM%%:*}"
+            J_KEY="${ITEM#*:}"
+            printf "id: %s\nkey: %s\nproblem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" "$J_NAME" "$J_KEY" > "configs/${J_NAME}.yml"
+          done
 
       - name: Build Local VNOJ + Protocol v2 Image
         run: |
@@ -59,10 +70,8 @@ jobs:
           TAILNET_DOMAIN: ${{ secrets.TAILNET_DOMAIN }}
         run: |
           SECONDS=0
-          IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
-          for ITEM in "${LIST[@]}"; do
-            J_NAME="${ITEM%%:*}"
-            J_KEY="${ITEM#*:}"
+          for CFG in configs/*.yml; do
+            J_NAME=$(basename "$CFG" .yml)
             echo "Starting ${J_NAME} -> ${BRIDGE_HOST}:${BRIDGE_PORT}..."
             timeout 20400 docker run --rm \
               --name "judge-${J_NAME}" \
@@ -71,8 +80,9 @@ jobs:
               --dns=100.100.100.100 \
               --dns-search="$TAILNET_DOMAIN" \
               -v /problems:/problems:ro \
+              -v "$PWD/configs:/configs:ro" \
               vnoj-judge-v2:local \
-              run -p "$BRIDGE_PORT" "$BRIDGE_HOST" "$J_NAME" "$J_KEY" &
+              run -p "$BRIDGE_PORT" -c "/configs/${J_NAME}.yml" "$BRIDGE_HOST" &
             sleep 1
           done
           wait || true
