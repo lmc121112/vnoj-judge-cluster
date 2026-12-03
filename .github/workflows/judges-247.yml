@@ -65,7 +65,7 @@ jobs:
               cd /judge && \
               python3 -m pip install --no-cache-dir --break-system-packages --force-reinstall . && \
               if [ -x /env/bin/python3 ]; then /env/bin/python3 -m pip install --no-cache-dir --force-reinstall .; fi && \
-              useradd -m -s /bin/bash judge && \
+              (id -u judge >/dev/null 2>&1 || useradd -m -s /bin/bash judge) && \
               chown -R judge:judge /judge && \
               rm -rf /var/lib/apt/lists/*
           EOF
