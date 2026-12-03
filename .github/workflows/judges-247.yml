@@ -46,6 +46,7 @@ jobs:
           TAILNET_DOMAIN: ${{ secrets.TAILNET_DOMAIN }}
         run: |
           docker run --rm --network host --privileged \
+            --entrypoint /bin/bash \
             --dns=100.100.100.100 \
             --dns-search="$TAILNET_DOMAIN" \
             -v /problems:/problems:ro \
@@ -53,7 +54,7 @@ jobs:
             -e BRIDGE_HOST="$BRIDGE_HOST" \
             -e BRIDGE_PORT="$BRIDGE_PORT" \
             dmoj/runtimes-tier2:latest \
-            bash -c '
+            -c '
               pip3 install -q git+https://github.com/DMOJ/judge-server.git
               mkdir -p /configs
               IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
