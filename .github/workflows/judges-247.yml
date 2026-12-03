@@ -48,28 +48,32 @@ jobs:
             printf "id: %s\nkey: %s\nproblem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" "$J_NAME" "$J_KEY" > "configs/${J_NAME}.yml"
           done
 
-      - name: Build Local VNOJ + Protocol v2 Image
+      - name: Build Local VNOJ (with Themis) + Protocol v2 Image
         run: |
           cat << 'EOF' > Dockerfile.judge
           FROM vnoj/judge-tiervnoj:latest
           USER root
           RUN apt-get update -qq && \
               apt-get install -y -qq --no-install-recommends git gcc g++ python3-dev libseccomp-dev && \
+              mkdir -p /tmp/vnoj-executors && \
+              cp -rn /judge/dmoj/executors/* /tmp/vnoj-executors/ 2>/dev/null || true && \
+              find / -maxdepth 6 \( -path "*site-packages*dmoj*" -o -path "*dist-packages*dmoj*" \) -exec rm -rf {} + 2>/dev/null || true && \
               rm -rf /judge && \
               git clone --depth 1 https://github.com/DMOJ/judge-server.git /judge && \
-              PIP_BIN=$( [ -x /env/bin/pip3 ] && echo /env/bin/pip3 || echo pip3 ) && \
-              $PIP_BIN uninstall -y dmoj 2>/dev/null || true && \
-              $PIP_BIN install --no-cache-dir -e /judge && \
+              cp -rn /tmp/vnoj-executors/* /judge/dmoj/executors/ 2>/dev/null || true && \
+              rm -rf /tmp/vnoj-executors && \
+              cd /judge && \
+              python3 -m pip install --no-cache-dir --break-system-packages --force-reinstall . && \
+              if [ -x /env/bin/python3 ]; then /env/bin/python3 -m pip install --no-cache-dir --force-reinstall .; fi && \
               rm -rf /var/lib/apt/lists/*
           EOF
           docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
 
-      - name: Launch 5 Judges (Protocol v2) for 5h40m
+      - name: Launch 5 Judges (Protocol v2 + VNOJ Themis) for 5h40m
         id: run_step
         env:
           BRIDGE_HOST: ${{ secrets.BRIDGE_HOST }}
           BRIDGE_PORT: ${{ secrets.BRIDGE_PORT }}
-          TAILNET_DOMAIN: ${{ secrets.TAILNET_DOMAIN }}
         run: |
           SECONDS=0
           TARGET_IP=$(getent ahostsv4 "$BRIDGE_HOST" | awk 'NR==1{print $1}')
@@ -81,10 +85,11 @@ jobs:
               --name "judge-${J_NAME}" \
               --network host \
               --cap-add=SYS_PTRACE \
+              --entrypoint dmoj \
               -v /problems:/problems:ro \
               -v "$PWD/configs:/configs:ro" \
               vnoj-judge-v2:local \
-              run -p "$BRIDGE_PORT" -c "/configs/${J_NAME}.yml" "$TARGET_IP" &
+              -p "$BRIDGE_PORT" -c "/configs/${J_NAME}.yml" "$TARGET_IP" &
             sleep 1
           done
           wait || true
