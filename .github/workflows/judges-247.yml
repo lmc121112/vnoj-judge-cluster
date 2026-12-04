@@ -1,4 +1,4 @@
-name: VNOJ 20 Judges Cluster 24/7 (Tier 2)
+name: VNOJ 20 Judges Cluster 24/7
 
 on:
   workflow_dispatch:
@@ -45,110 +45,42 @@ jobs:
           for ITEM in "${LIST[@]}"; do
             J_NAME=$(printf '%s' "${ITEM%%:*}" | tr -d '[:space:]')
             J_KEY=$(printf '%s' "${ITEM#*:}" | tr -d '[:space:]')
-            printf "id: '%s'\nkey: '%s'\nproblem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" "$J_NAME" "$J_KEY" > "configs/${J_NAME}.yml"
+            cat << EOF > "configs/${J_NAME}.yml"
+          id: '${J_NAME}'
+          key: '${J_KEY}'
+          problem_storage_globs:
+            - /problems/*
+            - /problems/*/*
+          EOF
           done
 
-      - name: Build Tier 2 Judge Image (VNOJ Compatible)
-        run: |
-          cat << 'EOF' > patch_vnoj.py
-          import os
-          import re
-          import dmoj
+      - name: Pull VNOJ Judge Image
+        run: docker pull vnoj/judge-tiervnoj:latest
 
-          pkg = os.path.dirname(dmoj.__file__)
-
-          # 1. Patch packet.py: gỡ 4-byte SIZE_PACK header khi gửi/nhận để khớp với VNOI-Admin/oj
-          pkt_path = os.path.join(pkg, "packet.py")
-          with open(pkt_path, "r", encoding="utf-8") as f:
-              pkt = f.read()
-
-          pkt = re.sub(
-              r"self\.input\.sendall\(self\.SIZE_PACK\.pack\(len\(compressed\)\)\s*\+\s*compressed\)",
-              "self.input.sendall(compressed)",
-              pkt,
-          )
-          pkt = re.sub(
-              r"size\s*=\s*self\.SIZE_PACK\.unpack\(self\._read_exact\(self\.SIZE_PACK\.size\)\)\[0\]\s*\n\s*data\s*=\s*self\._read_exact\(size\)",
-              "data = self._read_single()",
-              pkt,
-          )
-          with open(pkt_path, "w", encoding="utf-8") as f:
-              f.write(pkt)
-
-          # 2. Patch judge.py: truyền đúng 4 tham số handshake (problems, versions, name, key) như VNOI-Admin/oj
-          jdg_path = os.path.join(pkg, "judge.py")
-          with open(jdg_path, "r", encoding="utf-8") as f:
-              jdg = f.read()
-
-          jdg = jdg.replace(
-              "self.handshake(problems, versions, self.name, self.key, storages, get_judge_version())",
-              "self.handshake(problems, versions, self.name, self.key)",
-          )
-          with open(jdg_path, "w", encoding="utf-8") as f:
-              f.write(jdg)
-
-          print("Successfully patched VNOJ packet & handshake protocol!")
-          EOF
-
-          cat << 'EOF' > Dockerfile.judge
-          FROM dmoj/runtimes-tier2:latest
-          USER root
-          COPY patch_vnoj.py /tmp/patch_vnoj.py
-          RUN apt-get update -qq && \
-              apt-get install -y -qq --no-install-recommends git python3-venv python3-dev && \
-              python3 -m venv /opt/vnoj-env && \
-              /opt/vnoj-env/bin/pip install --upgrade "pip<25" "setuptools<75" wheel && \
-              git clone --depth 1 https://github.com/VNOI-Admin/judge-server.git /opt/judge-src && \
-              cd /opt/judge-src && \
-              git submodule update --init --recursive && \
-              /opt/vnoj-env/bin/pip install --no-cache-dir /opt/judge-src && \
-              /opt/vnoj-env/bin/python /tmp/patch_vnoj.py && \
-              rm -rf /tmp/patch_vnoj.py /var/lib/apt/lists/*
-          EOF
-
-          docker build -t vnoj-tier2:local -f Dockerfile.judge .
-
-      - name: Launch 5 Judges (Tier 2 - VNOJ) for 5h40m
+      - name: Launch 5 Judges for 5h40m
         id: run_step
         env:
           BRIDGE_HOST: ${{ secrets.BRIDGE_HOST }}
           BRIDGE_PORT: ${{ secrets.BRIDGE_PORT }}
+          TAILNET_DOMAIN: ${{ secrets.TAILNET_DOMAIN }}
         run: |
           SECONDS=0
           CLEAN_HOST=$(printf '%s' "$BRIDGE_HOST" | tr -d '[:space:]')
           CLEAN_PORT=$(printf '%s' "$BRIDGE_PORT" | tr -d '[:space:]')
 
-          if [[ "$CLEAN_HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            TARGET_IP="$CLEAN_HOST"
-          else
-            TARGET_IP=$(getent ahostsv4 "$CLEAN_HOST" | awk 'NR==1{print $1}')
-            if [ -z "$TARGET_IP" ]; then
-              SHORT_NAME="${CLEAN_HOST%%.*}"
-              TARGET_IP=$(tailscale status | awk -v h="$SHORT_NAME" '$2 == h {print $1; exit}')
-            fi
-          fi
-
-          if [[ ! "$TARGET_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Không thể phân giải BRIDGE_HOST sang IPv4 hợp lệ!"
-            tailscale status
-            exit 1
-          fi
-
-          echo "Target validated (IPv4 format OK), port: ${CLEAN_PORT}"
-
           for CFG in configs/*.yml; do
             J_NAME=$(basename "$CFG" .yml)
-            echo "Starting ${J_NAME}..."
+            echo "Starting ${J_NAME} -> ${CLEAN_HOST}:${CLEAN_PORT}..."
             timeout 20400 docker run --rm \
               --name "judge-${J_NAME}" \
               --network host \
               --cap-add=SYS_PTRACE \
-              --user judge \
-              --entrypoint /opt/vnoj-env/bin/dmoj \
+              --dns=100.100.100.100 \
+              --dns-search="$TAILNET_DOMAIN" \
               -v /problems:/problems:ro \
               -v "$PWD/configs:/configs:ro" \
-              vnoj-tier2:local \
-              -p "$CLEAN_PORT" -c "/configs/${J_NAME}.yml" "$TARGET_IP" &
+              vnoj/judge-tiervnoj:latest \
+              run -p "$CLEAN_PORT" -c "/configs/${J_NAME}.yml" "$CLEAN_HOST" &
             sleep 1
           done
           wait || true
