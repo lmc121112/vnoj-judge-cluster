@@ -65,10 +65,23 @@ jobs:
           CLEAN_PORT=$(printf '%s' "$BRIDGE_PORT" | tr -d '[:space:]')
           CLEAN_DOMAIN=$(printf '%s' "$TAILNET_DOMAIN" | tr -d '[:space:]')
 
-          if [ -z "$JUDGES_CONFIG" ] || [ -z "$CLEAN_HOST" ] || [ -z "$CLEAN_PORT" ]; then
-            echo "Missing required secrets (JUDGES_CONFIG, BRIDGE_HOST, or BRIDGE_PORT)"
-            exit 1
-          fi
+          echo "=== 1. Tailscale Network Status ==="
+          tailscale status || true
+
+          echo "=== 2. Testing Bridge Connection ==="
+          CLEAN_HOST="$CLEAN_HOST" CLEAN_PORT="$CLEAN_PORT" python3 -c '
+          import socket, os
+          h, p = os.environ["CLEAN_HOST"], int(os.environ["CLEAN_PORT"])
+          try:
+              s = socket.create_connection((h, p), timeout=5)
+              print("TCP Connected successfully to:", s.getpeername())
+              s.sendall(b"\x00\x00\x00\x05hello")
+              s.settimeout(3)
+              resp = s.recv(128)
+              print("Raw response bytes:", repr(resp))
+          except Exception as e:
+              print("Connection/Probe failed:", repr(e))
+          ' || true
 
           IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
           for ITEM in "${LIST[@]}"; do
