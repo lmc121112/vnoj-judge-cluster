@@ -45,9 +45,13 @@ jobs:
           USER root
           RUN apt-get update -qq && \
               apt-get install -y -qq --no-install-recommends git gcc g++ python3-dev libseccomp-dev && \
-              DMOJ_PY=$(head -n1 "$(command -v dmoj)" | sed 's/^#!//') && \
-              echo "Detected dmoj python: $DMOJ_PY" && \
-              "$DMOJ_PY" -m pip install --no-cache-dir --upgrade --force-reinstall git+https://github.com/DMOJ/judge-server.git && \
+              for PY in /env/bin/python3 /usr/bin/python3 $(which -a python3 2>/dev/null); do \
+                if [ -x "$PY" ] && "$PY" -m pip --version >/dev/null 2>&1; then \
+                  echo "Upgrading dmoj in: $PY"; \
+                  "$PY" -m pip install --no-cache-dir --break-system-packages --upgrade --force-reinstall git+https://github.com/DMOJ/judge-server.git || true; \
+                fi; \
+              done && \
+              rm -rf /judge/dmoj && \
               printf "problem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" > /judge/judge.yml && \
               rm -rf /var/lib/apt/lists/*
           EOF
