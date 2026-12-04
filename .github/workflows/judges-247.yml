@@ -38,7 +38,7 @@ jobs:
           git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" /problems
           echo "Found init.yml count: $(find /problems -name 'init.yml' | wc -l)"
 
-     - name: Build Local vnoi-admin/judge-server (Protocol v2) Image
+      - name: Build Local vnoi-admin/judge-server (Protocol v2) Image
         run: |
           cat << 'EOF' > Dockerfile.judge
           FROM vnoj/judge-tiervnoj:latest
