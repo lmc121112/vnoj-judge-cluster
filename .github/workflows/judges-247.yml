@@ -50,25 +50,18 @@ jobs:
 
       - name: Build Tier 2 Judge Image (VNOJ Compatible)
         run: |
-          cat << 'EOF' > Dockerfile.judge
-          FROM dmoj/runtimes-tier2:latest
-          USER root
-          RUN apt-get update -qq && \
-              apt-get install -y -qq --no-install-recommends git python3-venv python3-dev && \
-              python3 -m venv /opt/vnoj-env && \
-              /opt/vnoj-env/bin/pip install --upgrade "pip<25" "setuptools<75" wheel && \
-              git clone --depth 1 https://github.com/VNOI-Admin/judge-server.git /opt/judge-src && \
-              cd /opt/judge-src && \
-              git submodule update --init --recursive && \
-              /opt/vnoj-env/bin/pip install --no-cache-dir /opt/judge-src && \
-              /opt/vnoj-env/bin/python - << 'PY'
-          import os, re, dmoj
+          cat << 'EOF' > patch_vnoj.py
+          import os
+          import re
+          import dmoj
+
           pkg = os.path.dirname(dmoj.__file__)
 
           # 1. Patch packet.py: gỡ 4-byte SIZE_PACK header khi gửi/nhận để khớp với VNOI-Admin/oj
           pkt_path = os.path.join(pkg, "packet.py")
           with open(pkt_path, "r", encoding="utf-8") as f:
               pkt = f.read()
+
           pkt = re.sub(
               r"self\.input\.sendall\(self\.SIZE_PACK\.pack\(len\(compressed\)\)\s*\+\s*compressed\)",
               "self.input.sendall(compressed)",
@@ -86,16 +79,33 @@ jobs:
           jdg_path = os.path.join(pkg, "judge.py")
           with open(jdg_path, "r", encoding="utf-8") as f:
               jdg = f.read()
+
           jdg = jdg.replace(
               "self.handshake(problems, versions, self.name, self.key, storages, get_judge_version())",
               "self.handshake(problems, versions, self.name, self.key)",
           )
           with open(jdg_path, "w", encoding="utf-8") as f:
               f.write(jdg)
+
           print("Successfully patched VNOJ packet & handshake protocol!")
-          PY
-              rm -rf /var/lib/apt/lists/*
           EOF
+
+          cat << 'EOF' > Dockerfile.judge
+          FROM dmoj/runtimes-tier2:latest
+          USER root
+          COPY patch_vnoj.py /tmp/patch_vnoj.py
+          RUN apt-get update -qq && \
+              apt-get install -y -qq --no-install-recommends git python3-venv python3-dev && \
+              python3 -m venv /opt/vnoj-env && \
+              /opt/vnoj-env/bin/pip install --upgrade "pip<25" "setuptools<75" wheel && \
+              git clone --depth 1 https://github.com/VNOI-Admin/judge-server.git /opt/judge-src && \
+              cd /opt/judge-src && \
+              git submodule update --init --recursive && \
+              /opt/vnoj-env/bin/pip install --no-cache-dir /opt/judge-src && \
+              /opt/vnoj-env/bin/python /tmp/patch_vnoj.py && \
+              rm -rf /tmp/patch_vnoj.py /var/lib/apt/lists/*
+          EOF
+
           docker build -t vnoj-tier2:local -f Dockerfile.judge .
 
       - name: Launch 5 Judges (Tier 2 - VNOJ) for 5h40m
