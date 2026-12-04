@@ -15,10 +15,14 @@ jobs:
       fail-fast: false
       matrix:
         group:
-          - { name: "g1", secret_key: "GROUP_1_CONFIG" }
-          - { name: "g2", secret_key: "GROUP_2_CONFIG" }
-          - { name: "g3", secret_key: "GROUP_3_CONFIG" }
-          - { name: "g4", secret_key: "GROUP_4_CONFIG" }
+          - name: g1
+            secret_key: GROUP_1_CONFIG
+          - name: g2
+            secret_key: GROUP_2_CONFIG
+          - name: g3
+            secret_key: GROUP_3_CONFIG
+          - name: g4
+            secret_key: GROUP_4_CONFIG
 
     env:
       JUDGES_CONFIG: ${{ secrets[matrix.group.secret_key] }}
@@ -43,17 +47,7 @@ jobs:
           cat << 'EOF' > Dockerfile.judge
           FROM vnoj/judge-tiervnoj:latest
           USER root
-          RUN apt-get update -qq && \
-              apt-get install -y -qq --no-install-recommends git gcc g++ cython3 python3-dev libseccomp-dev && \
-              rm -rf /judge && \
-              git clone --depth 1 --recurse-submodules https://github.com/vnoi-admin/judge-server.git /judge && \
-              PY_BIN=$(which python3) && \
-              $PY_BIN -m pip uninstall -y --break-system-packages dmoj || true && \
-              $PY_BIN -m pip install --no-cache-dir --break-system-packages --upgrade cython setuptools wheel && \
-              $PY_BIN -m pip install --no-cache-dir --break-system-packages --no-build-isolation -e /judge && \
-              $PY_BIN -c "import dmoj.packet; print('Loaded dmoj.packet from:', dmoj.packet.__file__)" && \
-              printf "problem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" > /judge/judge.yml && \
-              rm -rf /var/lib/apt/lists/*
+          RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git gcc g++ cython3 python3-dev python3-setuptools python3-wheel libseccomp-dev && rm -rf /judge && git clone --depth 1 --recurse-submodules https://github.com/vnoi-admin/judge-server.git /judge && PY_BIN=$(which python3) && $PY_BIN -m pip install --no-cache-dir --break-system-packages --no-build-isolation --no-deps -e /judge && $PY_BIN -c "import dmoj.packet; print('Loaded dmoj.packet from:', dmoj.packet.__file__)" && printf "problem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" > /judge/judge.yml && rm -rf /var/lib/apt/lists/*
           EOF
           docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
 
@@ -67,21 +61,12 @@ jobs:
           SECONDS=0
           CLEAN_HOST=$(printf '%s' "$BRIDGE_HOST" | tr -d '[:space:]')
           CLEAN_PORT=$(printf '%s' "$BRIDGE_PORT" | tr -d '[:space:]')
-
           IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
           for ITEM in "${LIST[@]}"; do
             J_NAME=$(printf '%s' "${ITEM%%:*}" | tr -d '[:space:]')
             J_KEY=$(printf '%s' "${ITEM#*:}" | tr -d '[:space:]')
             echo "Starting ${J_NAME} -> ${CLEAN_HOST}:${CLEAN_PORT}..."
-            timeout 20400 docker run --rm \
-              --name "judge-${J_NAME}" \
-              --network host \
-              --cap-add=SYS_PTRACE \
-              --dns=100.100.100.100 \
-              --dns-search="$TAILNET_DOMAIN" \
-              -v /problems:/problems:ro \
-              vnoj-judge-v2:local \
-              run -c /judge/judge.yml -p "$CLEAN_PORT" "$CLEAN_HOST" "$J_NAME" "$J_KEY" &
+            timeout 20400 docker run --rm --name "judge-${J_NAME}" --network host --cap-add=SYS_PTRACE --dns=100.100.100.100 --dns-search="$TAILNET_DOMAIN" -v /problems:/problems:ro vnoj-judge-v2:local run -c /judge/judge.yml -p "$CLEAN_PORT" "$CLEAN_HOST" "$J_NAME" "$J_KEY" &
             sleep 25
           done
           wait || true
@@ -90,8 +75,4 @@ jobs:
       - name: Trigger Next 24/7 Relay Session
         if: matrix.group.name == 'g1' && !cancelled() && steps.run_step.outputs.elapsed >= 18000
         run: |
-          curl -s -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${{ secrets.RELAY_PAT || secrets.GITHUB_TOKEN }}" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/judges-247.yml/dispatches" \
-            -d '{"ref":"main"}'
+          curl -s -X POST -H "Accept: application/vnd.github+json" -H "Authorization: Bearer ${{ secrets.RELAY_PAT || secrets.GITHUB_TOKEN }}" "https://api.github.com/repos/${{ github.repository }}/actions/workflows/judges-247.yml/dispatches" -d '{"ref":"main"}'
