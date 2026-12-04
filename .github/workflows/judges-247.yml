@@ -44,14 +44,11 @@ jobs:
           FROM vnoj/judge-tiervnoj:latest
           USER root
           RUN apt-get update -qq && \
-              apt-get install -y -qq --no-install-recommends git gcc g++ python3-dev libseccomp-dev && \
-              for PY in /env/bin/python3 /usr/bin/python3 $(which -a python3 2>/dev/null); do \
-                if [ -x "$PY" ] && "$PY" -m pip --version >/dev/null 2>&1; then \
-                  echo "Upgrading dmoj in: $PY"; \
-                  "$PY" -m pip install --no-cache-dir --break-system-packages --upgrade --force-reinstall git+https://github.com/DMOJ/judge-server.git || true; \
-                fi; \
-              done && \
-              rm -rf /judge/dmoj && \
+              apt-get install -y -qq --no-install-recommends git gcc g++ cython3 python3-dev libseccomp-dev && \
+              rm -rf /judge && \
+              git clone --depth 1 --recurse-submodules https://github.com/DMOJ/judge-server.git /judge && \
+              /env/bin/python3 -m pip install --no-cache-dir --upgrade cython setuptools wheel && \
+              /env/bin/python3 -m pip install --no-cache-dir --no-build-isolation -e /judge && \
               printf "problem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" > /judge/judge.yml && \
               rm -rf /var/lib/apt/lists/*
           EOF
