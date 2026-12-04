@@ -38,22 +38,6 @@ jobs:
           git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" /problems
           echo "Found init.yml count: $(find /problems -name 'init.yml' | wc -l)"
 
-      - name: Prepare Judge Configs
-        run: |
-          mkdir -p configs
-          IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
-          for ITEM in "${LIST[@]}"; do
-            J_NAME=$(printf '%s' "${ITEM%%:*}" | tr -d '[:space:]')
-            J_KEY=$(printf '%s' "${ITEM#*:}" | tr -d '[:space:]')
-            cat << EOF > "configs/${J_NAME}.yml"
-          id: '${J_NAME}'
-          key: '${J_KEY}'
-          problem_storage_globs:
-            - /problems/*
-            - /problems/*/*
-          EOF
-          done
-
       - name: Build Local VNOJ + Protocol v2 Image
         run: |
           cat << 'EOF' > Dockerfile.judge
@@ -64,9 +48,13 @@ jobs:
               PIP_BIN=$( [ -x /env/bin/pip3 ] && echo /env/bin/pip3 || echo pip3 ) && \
               $PIP_BIN uninstall -y dmoj 2>/dev/null || true && \
               $PIP_BIN install --no-cache-dir --force-reinstall git+https://github.com/DMOJ/judge-server.git && \
+              printf "problem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" > /judge/judge.yml && \
               rm -rf /var/lib/apt/lists/*
           EOF
           docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
+          echo "=== Inspecting Image Entrypoint ==="
+          docker inspect --format='Entrypoint: {{json .Config.Entrypoint}} | Cmd: {{json .Config.Cmd}}' vnoj-judge-v2:local
+          docker run --rm --entrypoint sh vnoj-judge-v2:local -c 'ls -la / /judge /problems 2>/dev/null; env | grep -iE "dmoj|prob|judge|conf" || true'
 
       - name: Launch 5 Judges (Protocol v2) for 5h40m
         id: run_step
@@ -79,8 +67,10 @@ jobs:
           CLEAN_HOST=$(printf '%s' "$BRIDGE_HOST" | tr -d '[:space:]')
           CLEAN_PORT=$(printf '%s' "$BRIDGE_PORT" | tr -d '[:space:]')
 
-          for CFG in configs/*.yml; do
-            J_NAME=$(basename "$CFG" .yml)
+          IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
+          for ITEM in "${LIST[@]}"; do
+            J_NAME=$(printf '%s' "${ITEM%%:*}" | tr -d '[:space:]')
+            J_KEY=$(printf '%s' "${ITEM#*:}" | tr -d '[:space:]')
             echo "Starting ${J_NAME} -> ${CLEAN_HOST}:${CLEAN_PORT}..."
             timeout 20400 docker run --rm \
               --name "judge-${J_NAME}" \
@@ -89,9 +79,8 @@ jobs:
               --dns=100.100.100.100 \
               --dns-search="$TAILNET_DOMAIN" \
               -v /problems:/problems:ro \
-              -v "$PWD/configs:/configs:ro" \
               vnoj-judge-v2:local \
-              run -p "$CLEAN_PORT" -c "/configs/${J_NAME}.yml" "$CLEAN_HOST" &
+              run -c /judge/judge.yml -p "$CLEAN_PORT" "$CLEAN_HOST" "$J_NAME" "$J_KEY" &
             sleep 5
           done
           wait || true
