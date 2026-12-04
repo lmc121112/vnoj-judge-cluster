@@ -31,30 +31,22 @@ jobs:
           authkey: ${{ secrets.TS_AUTHKEY }}
           args: --hostname=gha-judge-${{ matrix.group.name }} --accept-routes
 
-      - name: Clone Problem Test Cases
+      - name: Clone Problem Test Cases & Create Judge Config
         run: |
-          sudo mkdir -p /problems
-          sudo chmod -R 777 /problems
+          sudo mkdir -p /problems /judge-cfg
+          sudo chmod -R 777 /problems /judge-cfg
           git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" /problems
           echo "Found init.yml count: $(find /problems -name 'init.yml' | wc -l)"
-
-      - name: Build Local VNOJ + Protocol v2 Image
-        run: |
-          cat << 'EOF' > Dockerfile.judge
-          FROM vnoj/judge-tiervnoj:latest
-          USER root
-          RUN apt-get update -qq && \
-              apt-get install -y -qq --no-install-recommends git gcc g++ cython3 python3-dev libseccomp-dev && \
-              rm -rf /judge && \
-              git clone --depth 1 --recurse-submodules https://github.com/DMOJ/judge-server.git /judge && \
-              /env/bin/python3 -m pip install --no-cache-dir --upgrade cython setuptools wheel && \
-              /env/bin/python3 -m pip install --no-cache-dir --no-build-isolation -e /judge && \
-              printf "problem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" > /judge/judge.yml && \
-              rm -rf /var/lib/apt/lists/*
+          cat << 'EOF' > /judge-cfg/judge.yml
+          problem_storage_globs:
+            - /problems/*
+            - /problems/*/*
           EOF
-          docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
 
-      - name: Launch 5 Judges (Protocol v2) for 5h40m
+      - name: Pull VNOJ Judge Image
+        run: docker pull vnoj/judge-tiervnoj:latest
+
+      - name: Launch 5 Judges for 5h40m
         id: run_step
         env:
           BRIDGE_HOST: ${{ secrets.BRIDGE_HOST }}
@@ -77,9 +69,10 @@ jobs:
               --dns=100.100.100.100 \
               --dns-search="$TAILNET_DOMAIN" \
               -v /problems:/problems:ro \
-              vnoj-judge-v2:local \
+              -v /judge-cfg/judge.yml:/judge/judge.yml:ro \
+              vnoj/judge-tiervnoj:latest \
               run -c /judge/judge.yml -p "$CLEAN_PORT" "$CLEAN_HOST" "$J_NAME" "$J_KEY" &
-            sleep 5
+            sleep 25
           done
           wait || true
           echo "elapsed=$SECONDS" >> "$GITHUB_OUTPUT"
