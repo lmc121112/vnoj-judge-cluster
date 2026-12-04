@@ -45,16 +45,13 @@ jobs:
           USER root
           RUN apt-get update -qq && \
               apt-get install -y -qq --no-install-recommends git gcc g++ python3-dev libseccomp-dev && \
-              PIP_BIN=$( [ -x /env/bin/pip3 ] && echo /env/bin/pip3 || echo pip3 ) && \
-              $PIP_BIN uninstall -y dmoj 2>/dev/null || true && \
-              $PIP_BIN install --no-cache-dir --force-reinstall git+https://github.com/DMOJ/judge-server.git && \
+              DMOJ_PY=$(head -n1 "$(command -v dmoj)" | sed 's/^#!//') && \
+              echo "Detected dmoj python: $DMOJ_PY" && \
+              "$DMOJ_PY" -m pip install --no-cache-dir --upgrade --force-reinstall git+https://github.com/DMOJ/judge-server.git && \
               printf "problem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" > /judge/judge.yml && \
               rm -rf /var/lib/apt/lists/*
           EOF
           docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
-          echo "=== Inspecting Image Entrypoint ==="
-          docker inspect --format='Entrypoint: {{json .Config.Entrypoint}} | Cmd: {{json .Config.Cmd}}' vnoj-judge-v2:local
-          docker run --rm --entrypoint sh vnoj-judge-v2:local -c 'ls -la / /judge /problems 2>/dev/null; env | grep -iE "dmoj|prob|judge|conf" || true'
 
       - name: Launch 5 Judges (Protocol v2) for 5h40m
         id: run_step
