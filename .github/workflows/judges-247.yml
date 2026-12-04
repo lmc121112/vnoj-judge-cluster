@@ -40,7 +40,8 @@ jobs:
           sudo mkdir -p /problems
           sudo chmod -R 777 /problems
           git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" /problems
-          echo "Found init.yml count: $(find /problems -name 'init.yml' | wc -l)"
+          echo "=== Found init.yml files ==="
+          find /problems -name 'init.yml'
 
       - name: Build Local VNOJ Protocol v2 Judge Image
         run: |
@@ -48,7 +49,7 @@ jobs:
             'FROM vnoj/judge-tiervnoj:latest' \
             'USER root' \
             'RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git gcc g++ cython3 python3-dev python3-setuptools python3-wheel python3-yaml libseccomp-dev && rm -rf /judge && git clone --depth 1 --recurse-submodules https://github.com/vnoi-admin/judge-server.git /judge && sed -i "s/\x27version\x27: version,/\x27version\x27: 2,/g; s/\x27storages\x27: storages,/\x27storages\x27: storages or [],/g" /judge/dmoj/packet.py && /usr/bin/python3 -m pip install --no-cache-dir --break-system-packages --no-build-isolation -e /judge' \
-            'RUN (dmoj-autoconf || /usr/bin/python3 -m dmoj.autoconf) > /judge/judge.yml && printf "\nproblem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" >> /judge/judge.yml && echo "=== GENERATED judge.yml ===" && cat /judge/judge.yml' \
+            'RUN (dmoj-autoconf || /usr/bin/python3 -m dmoj.autoconf) > /tmp/auto.yml && python3 -c "import yaml; cfg = yaml.safe_load(open(\"/tmp/auto.yml\")) or {}; cfg[\"problem_storage_globs\"] = [\"/problems/*\", \"/problems/*/\", \"/problems/**\", \"/problems/**/\"]; yaml.safe_dump(cfg, open(\"/judge/judge.yml\", \"w\"))" && rm -f /tmp/auto.yml' \
             'RUN (id -u judge >/dev/null 2>&1 || useradd -m -s /bin/bash judge) && chown -R judge:judge /judge && rm -rf /var/lib/apt/lists/*' \
             'USER judge' \
             'ENTRYPOINT ["/usr/bin/python3", "-m", "dmoj"]' \
