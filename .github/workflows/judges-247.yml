@@ -85,7 +85,7 @@ jobs:
               --dns-search="$CLEAN_DOMAIN" \
               -v /problems:/problems:ro \
               vnoj-judge-v2:local \
-              run -c /judge/judge.yml -p "$CLEAN_PORT" "$CLEAN_HOST" "$J_NAME" "$J_KEY" &
+              -c /judge/judge.yml -p "$CLEAN_PORT" "$CLEAN_HOST" "$J_NAME" "$J_KEY" &
             sleep 25
           done
 
