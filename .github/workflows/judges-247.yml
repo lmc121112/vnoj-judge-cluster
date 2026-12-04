@@ -38,7 +38,7 @@ jobs:
           git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" /problems
           echo "Found init.yml count: $(find /problems -name 'init.yml' | wc -l)"
 
-      - name: Build Local vnoi-admin/judge-server (Protocol v2) Image
+     - name: Build Local vnoi-admin/judge-server (Protocol v2) Image
         run: |
           cat << 'EOF' > Dockerfile.judge
           FROM vnoj/judge-tiervnoj:latest
@@ -48,10 +48,9 @@ jobs:
               rm -rf /judge && \
               git clone --depth 1 --recurse-submodules https://github.com/vnoi-admin/judge-server.git /judge && \
               PY_BIN=$(which python3) && \
-              echo "Using Python: $PY_BIN ($(which dmoj))" && \
-              $PY_BIN -m pip uninstall -y dmoj || true && \
-              $PY_BIN -m pip install --no-cache-dir --upgrade cython setuptools wheel && \
-              $PY_BIN -m pip install --no-cache-dir --no-build-isolation -e /judge && \
+              $PY_BIN -m pip uninstall -y --break-system-packages dmoj || true && \
+              $PY_BIN -m pip install --no-cache-dir --break-system-packages --upgrade cython setuptools wheel && \
+              $PY_BIN -m pip install --no-cache-dir --break-system-packages --no-build-isolation -e /judge && \
               $PY_BIN -c "import dmoj.packet; print('Loaded dmoj.packet from:', dmoj.packet.__file__)" && \
               printf "problem_storage_globs:\n  - /problems/*\n  - /problems/*/*\n" > /judge/judge.yml && \
               rm -rf /var/lib/apt/lists/*
