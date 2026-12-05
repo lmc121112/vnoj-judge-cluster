@@ -1,73 +1,46 @@
-name: VNOJ 24/7 Judge Cluster (20 Judges)
+name: VNOJ 20 Judges Cluster 24/7
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '15 */5 * * *'
 
 permissions:
-  contents: write
+  actions: write
+  contents: read
 
 jobs:
   run-judges:
-    name: Judge Node ${{ matrix.node }} (${{ matrix.prefix }}1..5)
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - node: 1
-            prefix: "hs-"
-            secrets_prefix: "HS_"
-            k1: 1
-            k2: 2
-            k3: 3
-            k4: 4
-            k5: 5
-          - node: 2
-            prefix: "hs-"
-            secrets_prefix: "HS_"
-            k1: 6
-            k2: 7
-            k3: 8
-            k4: 9
-            k5: 10
-          - node: 3
-            prefix: "hs-"
-            secrets_prefix: "HS_"
-            k1: 11
-            k2: 12
-            k3: 13
-            k4: 14
-            k5: 15
-          - node: 4
-            prefix: "std-"
-            secrets_prefix: "STD_"
-            k1: 1
-            k2: 2
-            k3: 3
-            k4: 4
-            k5: 5
+        group:
+          - name: g1
+            secret_key: GROUP_1_CONFIG
+          - name: g2
+            secret_key: GROUP_2_CONFIG
+          - name: g3
+            secret_key: GROUP_3_CONFIG
+          - name: g4
+            secret_key: GROUP_4_CONFIG
+
+    env:
+      JUDGES_CONFIG: ${{ secrets[matrix.group.secret_key] }}
 
     steps:
-      - name: Checkout Judge Repository
-        uses: actions/checkout@v4
-
       - name: Connect Tailscale Personal Network
         uses: tailscale/github-action@v2
         with:
           oauth-client-id: ""
           authkey: ${{ secrets.TS_AUTHKEY }}
-          args: --hostname=gha-judge-${{ matrix.prefix }}${{ matrix.node }} --accept-routes
+          args: --hostname=gha-judge-${{ matrix.group.name }} --accept-routes
 
       - name: Clone Problem Test Cases
         run: |
           sudo mkdir -p /problems
-          sudo chmod 777 /problems
-          git clone --depth 1 https://x-access-token:${{ secrets.GH_PAT }}@github.com/lmc121112/vnoj-problems-data.git /tmp/problems-repo
-          cp -r /tmp/problems-repo/* /problems/ 2>/dev/null || true
-          rm -rf /tmp/problems-repo
+          sudo chmod -R 777 /problems
+          git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" /problems
+          echo "=== Found init.yml files ==="
           find /problems -name 'init.yml'
 
       - name: Build Local VNOJ Protocol v2 Judge Image
@@ -83,70 +56,67 @@ jobs:
             > Dockerfile.judge
           docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
 
-      - name: Start 5 Judges on Node ${{ matrix.node }}
+      - name: Launch 5 Judges for 5h40m
+        id: run_step
         env:
-          BRIDGED_HOST: ${{ secrets.BRIDGED_HOST }}
-          BRIDGED_PORT: ${{ secrets.BRIDGED_PORT }}
-          KEY_1: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, matrix.k1)] }}
-          KEY_2: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, matrix.k2)] }}
-          KEY_3: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, matrix.k3)] }}
-          KEY_4: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, matrix.k4)] }}
-          KEY_5: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, matrix.k5)] }}
+          BRIDGE_HOST: ${{ secrets.BRIDGE_HOST }}
+          BRIDGE_PORT: ${{ secrets.BRIDGE_PORT }}
+          TAILNET_DOMAIN: ${{ secrets.TAILNET_DOMAIN }}
         run: |
           SECONDS=0
-          TARGET_HOST="$BRIDGED_HOST"
-          RESOLVED_IP=$(tailscale ip -4 "$BRIDGED_HOST" 2>/dev/null || getent ahostsv4 "$BRIDGED_HOST" | awk '{print $1; exit}' || true)
-          if [ -n "$RESOLVED_IP" ]; then
-            TARGET_HOST="$RESOLVED_IP"
-            echo "Resolved $BRIDGED_HOST -> $TARGET_HOST"
+          CLEAN_HOST=$(printf '%s' "$BRIDGE_HOST" | tr -d '[:space:]')
+          CLEAN_PORT=$(printf '%s' "$BRIDGE_PORT" | tr -d '[:space:]')
+          CLEAN_DOMAIN=$(printf '%s' "$TAILNET_DOMAIN" | tr -d '[:space:]')
+
+          if [ -z "$JUDGES_CONFIG" ] || [ -z "$CLEAN_HOST" ] || [ -z "$CLEAN_PORT" ]; then
+            echo "Missing required secrets (JUDGES_CONFIG, BRIDGE_HOST, or BRIDGE_PORT)"
+            exit 1
           fi
 
-          IDX_LIST=(${{ matrix.k1 }} ${{ matrix.k2 }} ${{ matrix.k3 }} ${{ matrix.k4 }} ${{ matrix.k5 }})
-          for i in 1 2 3 4 5; do
-            IDX=${IDX_LIST[$((i-1))]}
-            JUDGE_NAME="${{ matrix.prefix }}${IDX}"
-            KEY_VAR="KEY_${i}"
-            JUDGE_KEY="${!KEY_VAR}"
-
-            if [ -z "$JUDGE_KEY" ]; then
-              echo "Skipping $JUDGE_NAME (key is empty)"
-              continue
+          # Chờ Tailscale đồng bộ danh sách máy và tự phân giải hostname sang IPv4 (100.x.y.z)
+          if ! [[ "$CLEAN_HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            SHORT_NAME="${CLEAN_HOST%%.*}"
+            for i in {1..10}; do
+              RESOLVED_IP=$(tailscale status | awk -v h="$SHORT_NAME" '$2 == h {print $1; exit}')
+              [ -n "$RESOLVED_IP" ] && break
+              sleep 2
+            done
+            if [ -n "$RESOLVED_IP" ]; then
+              echo "Resolved ${CLEAN_HOST} -> ${RESOLVED_IP}"
+              CLEAN_HOST="$RESOLVED_IP"
+            else
+              echo "Warning: Could not resolve ${CLEAN_HOST} via tailscale status, using hostname directly."
             fi
+          fi
 
-            echo "Starting $JUDGE_NAME -> $TARGET_HOST:$BRIDGED_PORT..."
-            docker run -d \
-              --name "judge-${JUDGE_NAME}" \
-              --restart unless-stopped \
+          IFS="," read -ra LIST <<< "$JUDGES_CONFIG"
+          for ITEM in "${LIST[@]}"; do
+            ITEM_TRIM=$(printf '%s' "$ITEM" | tr -d '[:space:]')
+            [ -z "$ITEM_TRIM" ] && continue
+            J_NAME="${ITEM_TRIM%%:*}"
+            J_KEY="${ITEM_TRIM#*:}"
+            echo "Starting ${J_NAME} -> ${CLEAN_HOST}:${CLEAN_PORT}..."
+            timeout 20400 docker run --rm \
+              --name "judge-${J_NAME}" \
               --network host \
-              --privileged \
               --cap-add=SYS_PTRACE \
-              --security-opt seccomp=unconfined \
-              --security-opt apparmor=unconfined \
+              --dns=100.100.100.100 \
+              --dns-search="$CLEAN_DOMAIN" \
+              --dns-opt="ndots:99" \
               -v /problems:/problems:ro \
               vnoj-judge-v2:local \
-              -c /judge/judge.yml \
-              -p "$BRIDGED_PORT" \
-              "$TARGET_HOST" "$JUDGE_NAME" "$JUDGE_KEY"
+              -c /judge/judge.yml -p "$CLEAN_PORT" "$CLEAN_HOST" "$J_NAME" "$J_KEY" &
+            sleep 25
           done
 
-          sleep 10
-          for i in 1 2 3 4 5; do
-            IDX=${IDX_LIST[$((i-1))]}
-            JUDGE_NAME="${{ matrix.prefix }}${IDX}"
-            docker logs "judge-${JUDGE_NAME}" 2>&1 || true
-          done
+          wait || true
+          echo "elapsed=$SECONDS" >> "$GITHUB_OUTPUT"
 
-          while [ $SECONDS -lt 19200 ]; do
-            sleep 60
-          done
-
-          docker rm -f $(docker ps -aq --filter "name=judge-") 2>/dev/null || true
-
-      - name: Trigger Next 24/7 Run Before Shutdown
-        if: always() && github.event_name != 'pull_request'
+      - name: Trigger Next 24/7 Relay Session
+        if: matrix.group.name == 'g1' && !cancelled() && steps.run_step.outputs.elapsed >= 18000
         run: |
-          curl -s -X POST \
+          curl -sS -f -X POST \
             -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${{ secrets.GH_PAT }}" \
+            -H "Authorization: Bearer ${{ secrets.RELAY_PAT || secrets.GITHUB_TOKEN }}" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/judges-247.yml/dispatches" \
             -d '{"ref":"main"}'
