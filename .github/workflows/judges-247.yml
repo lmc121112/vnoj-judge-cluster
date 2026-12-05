@@ -66,11 +66,13 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_APP_KEY }}
           AWS_S3_ENDPOINT_URL: ${{ secrets.B2_ENDPOINT_URL }}
           DMOJ_B2_BUCKET: ${{ secrets.B2_BUCKET_NAME }}
+          RENDER_WEB_URL: ${{ secrets.RENDER_WEB_URL }}
         run: |
           SECONDS=0
           CLEAN_HOST=$(printf '%s' "$BRIDGE_HOST" | tr -d '[:space:]')
           CLEAN_PORT=$(printf '%s' "$BRIDGE_PORT" | tr -d '[:space:]')
           CLEAN_DOMAIN=$(printf '%s' "$TAILNET_DOMAIN" | tr -d '[:space:]')
+          WEB_URL="${RENDER_WEB_URL:-https://vnoj-web.onrender.com}"
 
           if [ -z "$JUDGES_CONFIG" ] || [ -z "$CLEAN_HOST" ] || [ -z "$CLEAN_PORT" ]; then
             echo "Missing required secrets (JUDGES_CONFIG, BRIDGE_HOST, or BRIDGE_PORT)"
@@ -117,7 +119,15 @@ jobs:
           done
 
           RELAY_TRIGGERED=0
+          LAST_PING=0
           while [ $SECONDS -lt 19500 ]; do
+            # 1. Ping giữ Render thức mỗi 10 phút (600 giây)
+            if [ "${{ matrix.group.name }}" = "g1" ] && [ $((SECONDS - LAST_PING)) -ge 600 ]; then
+              LAST_PING=$SECONDS
+              curl -s -o /dev/null -m 10 "${WEB_URL%/}/healthz/" || true
+            fi
+
+            # 2. Kích hoạt ca relay tiếp theo ở mốc 5h19p (19140 giây)
             if [ $RELAY_TRIGGERED -eq 0 ] && [ $SECONDS -ge 19140 ]; then
               RELAY_TRIGGERED=1
               if [ "${{ matrix.group.name }}" = "g1" ]; then
