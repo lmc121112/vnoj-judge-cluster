@@ -20,15 +20,35 @@ jobs:
           - node: 1
             prefix: "hs-"
             secrets_prefix: "HS_"
+            k1: 1
+            k2: 2
+            k3: 3
+            k4: 4
+            k5: 5
           - node: 2
             prefix: "hs-"
             secrets_prefix: "HS_"
+            k1: 6
+            k2: 7
+            k3: 8
+            k4: 9
+            k5: 10
           - node: 3
             prefix: "hs-"
             secrets_prefix: "HS_"
+            k1: 11
+            k2: 12
+            k3: 13
+            k4: 14
+            k5: 15
           - node: 4
             prefix: "std-"
             secrets_prefix: "STD_"
+            k1: 1
+            k2: 2
+            k3: 3
+            k4: 4
+            k5: 5
 
     steps:
       - name: Checkout Judge Repository
@@ -67,11 +87,11 @@ jobs:
         env:
           BRIDGED_HOST: ${{ secrets.BRIDGED_HOST }}
           BRIDGED_PORT: ${{ secrets.BRIDGED_PORT }}
-          KEY_1: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, (matrix.node == 4 && 1) || ((matrix.node - 1) * 5 + 1))] }}
-          KEY_2: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, (matrix.node == 4 && 2) || ((matrix.node - 1) * 5 + 2))] }}
-          KEY_3: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, (matrix.node == 4 && 3) || ((matrix.node - 1) * 5 + 3))] }}
-          KEY_4: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, (matrix.node == 4 && 4) || ((matrix.node - 1) * 5 + 4))] }}
-          KEY_5: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, (matrix.node == 4 && 5) || ((matrix.node - 1) * 5 + 5))] }}
+          KEY_1: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, matrix.k1)] }}
+          KEY_2: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, matrix.k2)] }}
+          KEY_3: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, matrix.k3)] }}
+          KEY_4: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, matrix.k4)] }}
+          KEY_5: ${{ secrets[format('{0}KEY_{1}', matrix.secrets_prefix, matrix.k5)] }}
         run: |
           SECONDS=0
           TARGET_HOST="$BRIDGED_HOST"
@@ -81,12 +101,9 @@ jobs:
             echo "Resolved $BRIDGED_HOST -> $TARGET_HOST"
           fi
 
+          IDX_LIST=(${{ matrix.k1 }} ${{ matrix.k2 }} ${{ matrix.k3 }} ${{ matrix.k4 }} ${{ matrix.k5 }})
           for i in 1 2 3 4 5; do
-            if [ "${{ matrix.node }}" -eq 4 ]; then
-              IDX=$i
-            else
-              IDX=$(( (${{ matrix.node }} - 1) * 5 + i ))
-            fi
+            IDX=${IDX_LIST[$((i-1))]}
             JUDGE_NAME="${{ matrix.prefix }}${IDX}"
             KEY_VAR="KEY_${i}"
             JUDGE_KEY="${!KEY_VAR}"
@@ -114,11 +131,7 @@ jobs:
 
           sleep 10
           for i in 1 2 3 4 5; do
-            if [ "${{ matrix.node }}" -eq 4 ]; then
-              IDX=$i
-            else
-              IDX=$(( (${{ matrix.node }} - 1) * 5 + i ))
-            fi
+            IDX=${IDX_LIST[$((i-1))]}
             JUDGE_NAME="${{ matrix.prefix }}${IDX}"
             docker logs "judge-${JUDGE_NAME}" 2>&1 || true
           done
