@@ -54,12 +54,12 @@ jobs:
       - name: Checkout Judge Repository
         uses: actions/checkout@v4
 
-      - name: Setup Tailscale VPN
+      - name: Connect Tailscale Personal Network
         uses: tailscale/github-action@v2
         with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: tag:judge
+          oauth-client-id: ""
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          args: --hostname=gha-judge-${{ matrix.prefix }}${{ matrix.node }} --accept-routes
 
       - name: Clone Problem Test Cases
         run: |
