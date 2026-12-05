@@ -10,7 +10,7 @@ permissions:
 jobs:
   run-judges:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 345
     strategy:
       fail-fast: false
       matrix:
@@ -56,7 +56,7 @@ jobs:
             > Dockerfile.judge
           docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
 
-      - name: Launch 5 Judges for 5h40m
+      - name: Launch 5 Judges for 5h25m (Zero-Downtime Relay)
         id: run_step
         env:
           BRIDGE_HOST: ${{ secrets.BRIDGE_HOST }}
@@ -73,7 +73,6 @@ jobs:
             exit 1
           fi
 
-          # Chờ Tailscale đồng bộ danh sách máy và tự phân giải hostname sang IPv4 (100.x.y.z)
           if ! [[ "$CLEAN_HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             SHORT_NAME="${CLEAN_HOST%%.*}"
             for i in {1..10}; do
@@ -96,7 +95,7 @@ jobs:
             J_NAME="${ITEM_TRIM%%:*}"
             J_KEY="${ITEM_TRIM#*:}"
             echo "Starting ${J_NAME} -> ${CLEAN_HOST}:${CLEAN_PORT}..."
-            timeout 20400 docker run --rm \
+            docker run -d --rm \
               --name "judge-${J_NAME}" \
               --network host \
               --cap-add=SYS_PTRACE \
@@ -105,18 +104,27 @@ jobs:
               --dns-opt="ndots:99" \
               -v /problems:/problems:ro \
               vnoj-judge-v2:local \
-              -c /judge/judge.yml -p "$CLEAN_PORT" "$CLEAN_HOST" "$J_NAME" "$J_KEY" &
-            sleep 25
+              -c /judge/judge.yml -p "$CLEAN_PORT" "$CLEAN_HOST" "$J_NAME" "$J_KEY"
+            sleep 15
           done
 
-          wait || true
-          echo "elapsed=$SECONDS" >> "$GITHUB_OUTPUT"
+          RELAY_TRIGGERED=0
+          # Chạy tối đa 19500 giây (5h25p) tính từ lúc bắt đầu bước này
+          while [ $SECONDS -lt 19500 ]; do
+            # Kích hoạt ca tiếp theo ở mốc 19140 giây (5h19p) để ca mới build xong trong 6 phút trước khi ca cũ tắt
+            if [ $RELAY_TRIGGERED -eq 0 ] && [ $SECONDS -ge 19140 ]; then
+              RELAY_TRIGGERED=1
+              if [ "${{ matrix.group.name }}" = "g1" ]; then
+                echo "Triggering next 24/7 relay session at ${SECONDS}s..."
+                curl -sS -f -X POST \
+                  -H "Accept: application/vnd.github+json" \
+                  -H "Authorization: Bearer ${{ secrets.RELAY_PAT || secrets.GITHUB_TOKEN }}" \
+                  "https://api.github.com/repos/${{ github.repository }}/actions/workflows/judges-247.yml/dispatches" \
+                  -d '{"ref":"main"}' || echo "Warning: Relay dispatch failed"
+              fi
+            fi
+            sleep 30
+          done
 
-      - name: Trigger Next 24/7 Relay Session
-        if: matrix.group.name == 'g1' && !cancelled() && steps.run_step.outputs.elapsed >= 18000
-        run: |
-          curl -sS -f -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${{ secrets.RELAY_PAT || secrets.GITHUB_TOKEN }}" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/judges-247.yml/dispatches" \
-            -d '{"ref":"main"}'
+          echo "Stopping containers gracefully at ${SECONDS}s..."
+          docker stop $(docker ps -q --filter "name=judge-") 2>/dev/null || true
