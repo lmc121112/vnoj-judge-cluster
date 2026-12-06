@@ -76,7 +76,6 @@ jobs:
                   if not k.endswith("/"):
                       remote_files[k] = obj["Size"]
 
-          # Xóa file cục bộ nếu đã bị xóa trên B2
           for root, _, files in os.walk("/problems_b2"):
               for f in files:
                   full = os.path.join(root, f)
@@ -84,7 +83,6 @@ jobs:
                   if rel not in remote_files:
                       os.remove(full)
 
-          # Tải file mới hoặc file thay đổi kích thước từ B2
           for k, size in remote_files.items():
               dest = os.path.join("/problems_b2", k)
               if not os.path.exists(dest) or os.path.getsize(dest) != size:
@@ -104,7 +102,7 @@ jobs:
             'FROM vnoj/judge-tiervnoj:latest' \
             'USER root' \
             'RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git gcc g++ cython3 python3-dev python3-setuptools python3-wheel python3-yaml libseccomp-dev && rm -rf /judge && git clone --depth 1 --recurse-submodules https://github.com/vnoi-admin/judge-server.git /judge && python3 -c "p = \"/judge/dmoj/packet.py\"; s = open(p).read(); s = s.replace(\"\x27version\x27: version,\", \"\x27version\x27: 2,\").replace(\"\x27storages\x27: storages,\", \"\x27storages\x27: storages or [{\x27id\x27: \x27local\x27, \x27name\x27: \x27local\x27}, {\x27id\x27: \x27b2\x27, \x27name\x27: \x27b2\x27}],\"); open(p, \"w\").write(s)" && /usr/bin/python3 -m pip install --no-cache-dir --break-system-packages --no-build-isolation boto3 -e /judge' \
-            'RUN (dmoj-autoconf || /usr/bin/python3 -m dmoj.autoconf) > /tmp/auto.yml && python3 -c "import yaml; cfg = yaml.safe_load(open(\"/tmp/auto.yml\")) or {}; cfg.get(\"runtime\", {}).pop(\"objc\", None); cfg[\"problem_storage_globs\"] = {\"local\": [\"/problems/*\", \"/problems/*/\", \"/problems/**\", \"/problems/**/\"], \"b2\": [\"/problems_b2/*\", \"/problems_b2/*/\", \"/problems_b2/**\", \"/problems_b2/**/\"]}; cfg[\"problem_storage_cache\"] = \"/tmp/problem_cache\"; cfg[\"storages\"] = [{\"id\": \"local\", \"name\": \"local\"}, {\"id\": \"b2\", \"name\": \"b2\"}]; yaml.safe_dump(cfg, open(\"/judge/judge.yml\", \"w\"))" && rm -f /tmp/auto.yml' \
+            'RUN (dmoj-autoconf || /usr/bin/python3 -m dmoj.autoconf) > /tmp/auto.yml && python3 -c "import yaml; cfg = yaml.safe_load(open(\"/tmp/auto.yml\")) or {}; cfg.get(\"runtime\", {}).pop(\"objc\", None); cfg[\"problem_storage_globs\"] = [\"/problems/*\", \"/problems/*/\", \"/problems/**\", \"/problems/**/\", \"/problems_b2/*\", \"/problems_b2/*/\", \"/problems_b2/**\", \"/problems_b2/**/\"]; cfg[\"problem_storage_cache\"] = \"/tmp/problem_cache\"; cfg[\"storages\"] = [{\"id\": \"local\", \"name\": \"local\"}, {\"id\": \"b2\", \"name\": \"b2\"}]; yaml.safe_dump(cfg, open(\"/judge/judge.yml\", \"w\"))" && rm -f /tmp/auto.yml' \
             'RUN (id -u judge >/dev/null 2>&1 || useradd -m -s /bin/bash judge) && chown -R judge:judge /judge && rm -rf /var/lib/apt/lists/*' \
             'USER judge' \
             'ENTRYPOINT ["/bin/sh", "-c", "while true; do /usr/bin/python3 -m dmoj \"$@\"; echo \"[Judge] Disconnected from bridge, reconnecting in 5s...\"; sleep 5; done", "--"]' \
