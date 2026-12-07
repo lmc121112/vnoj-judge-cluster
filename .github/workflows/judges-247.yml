@@ -35,18 +35,21 @@ jobs:
           authkey: ${{ secrets.TS_AUTHKEY }}
           args: --hostname=gha-judge-${{ matrix.group.name }} --accept-routes
 
-      - name: Restore Cached Upstash Blob Problems
+      - name: Restore Cached Backblaze B2 Problems
         uses: actions/cache@v4
         with:
           path: /problems_b2
-          key: vnoj-upstash-problems-${{ matrix.group.name }}-${{ github.run_id }}
+          key: vnoj-b2-problems-${{ matrix.group.name }}-${{ github.run_id }}
           restore-keys: |
-            vnoj-upstash-problems-${{ matrix.group.name }}-
-            vnoj-upstash-problems-
+            vnoj-b2-problems-${{ matrix.group.name }}-
+            vnoj-b2-problems-
 
-      - name: Clone Problem Test Cases & Setup Event-Driven Blob Sync
+      - name: Clone Problem Test Cases & Setup Smart B2 Sync
         env:
-          UPSTASH_BLOB_TOKEN: ${{ secrets.UPSTASH_BLOB_TOKEN }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
+          B2_ENDPOINT_URL: ${{ secrets.B2_ENDPOINT_URL }}
+          B2_ACCESS_KEY_ID: ${{ secrets.B2_ACCESS_KEY_ID }}
+          B2_SECRET_ACCESS_KEY: ${{ secrets.B2_SECRET_ACCESS_KEY }}
           REDIS_URL: ${{ secrets.REDIS_URL }}
         run: |
           sudo mkdir -p /problems /problems_b2 /tmp/problem_cache
@@ -55,23 +58,34 @@ jobs:
           echo "=== Found local init.yml files ==="
           find /problems -name 'init.yml'
 
-          python3 -m pip install -q boto3 upstash-blob redis || true
+          python3 -m pip install -q boto3 redis || true
           cat << 'EOF' > /tmp/sync_b2.py
           import os
+          import re
           import sys
           import ssl
           import boto3
-          from upstash_blob import Bucket
 
-          token = os.environ.get("UPSTASH_BLOB_TOKEN")
-          if not token:
-              print("[Blob-Sync] Missing UPSTASH_BLOB_TOKEN, skipping sync.")
+          bucket = os.environ.get("B2_BUCKET_NAME", "").strip()
+          endpoint = os.environ.get("B2_ENDPOINT_URL", "").strip()
+          access_key = os.environ.get("B2_ACCESS_KEY_ID", "").strip()
+          secret_key = os.environ.get("B2_SECRET_ACCESS_KEY", "").strip()
+
+          if not (bucket and endpoint and access_key and secret_key):
+              print("[B2-Sync] Missing B2 secrets, skipping sync.")
               raise SystemExit(0)
+
+          if not endpoint.startswith("http"):
+              endpoint = f"https://{endpoint}"
+
+          m_region = re.search(r"s3\.([a-z0-9-]+)\.backblazeb2\.com", endpoint)
+          region_name = m_region.group(1) if m_region else "us-west-004"
 
           force = "--force" in sys.argv
           redis_url = os.environ.get("REDIS_URL")
-          ver_file = "/tmp/blob_ver.txt"
+          ver_file = "/problems_b2/.blob_ver.txt"
           remote_ver = None
+          r = None
 
           if redis_url:
               try:
@@ -82,58 +96,100 @@ jobs:
                   r = redis.from_url(redis_url, **kwargs)
                   remote_ver = r.get("vnoj:blob_version")
               except Exception as e:
-                  print(f"[Blob-Sync] Redis check warning: {e}")
+                  print(f"[B2-Sync] Redis check warning: {e}")
 
           local_ver = ""
           if os.path.exists(ver_file):
               with open(ver_file, "r") as f:
                   local_ver = f.read().strip()
 
-          # Nếu không ép buộc (--force) và version trên Redis chưa đổi -> bỏ qua, 0 tốn lượt Upstash Blob
+          # Nếu không ép buộc (--force) và version trên Redis chưa đổi -> bỏ qua 100%, 0 lượt gọi Backblaze B2
           if not force and remote_ver and remote_ver == local_ver:
               raise SystemExit(0)
 
-          # Khởi tạo S3 client mới từ Upstash Blob SDK để không bao giờ bị hết hạn credential tạm
-          bucket_client = Bucket.from_env()
-          cfg = bucket_client.s3()
-          s3 = boto3.client("s3", **cfg.client_kwargs())
-          bucket = cfg.bucket
+          s3 = boto3.client(
+              "s3",
+              endpoint_url=endpoint,
+              aws_access_key_id=access_key,
+              aws_secret_access_key=secret_key,
+              region_name=region_name,
+          )
 
-          paginator = s3.get_paginator("list_objects_v2")
-          remote_files = {}
-          for page in paginator.paginate(Bucket=bucket):
-              for obj in page.get("Contents", []):
-                  k = obj["Key"]
-                  if not k.endswith("/"):
-                      remote_files[k] = obj["Size"]
-
-          for root, _, files in os.walk("/problems_b2"):
-              for f in files:
-                  full = os.path.join(root, f)
-                  rel = os.path.relpath(full, "/problems_b2").replace("\\", "/")
-                  if rel not in remote_files:
-                      os.remove(full)
+          # Ưu tiên lấy danh sách file từ Redis Manifest (0 lượt Class C ListObjectsV2)
+          manifest_keys = []
+          if r is not None:
+              try:
+                  members = r.smembers("vnoj:blob_manifest")
+                  if members:
+                      manifest_keys = [k for k in members if k and not k.endswith("/")]
+              except Exception as e:
+                  print(f"[B2-Sync] Manifest read warning: {e}")
 
           synced_count = 0
-          for k, size in remote_files.items():
-              dest = os.path.join("/problems_b2", k)
-              if not os.path.exists(dest) or os.path.getsize(dest) != size:
-                  os.makedirs(os.path.dirname(dest), exist_ok=True)
-                  tmp_dest = dest + ".tmp"
-                  s3.download_file(bucket, k, tmp_dest)
-                  os.replace(tmp_dest, dest)
-                  synced_count += 1
-                  print(f"[Blob-Sync] Synced {k} ({size} bytes)")
+          if manifest_keys:
+              valid_set = set(manifest_keys)
+              for root, _, files in os.walk("/problems_b2"):
+                  for f in files:
+                      if f == ".blob_ver.txt":
+                          continue
+                      full = os.path.join(root, f)
+                      rel = os.path.relpath(full, "/problems_b2").replace("\\", "/")
+                      if rel not in valid_set:
+                          os.remove(full)
+
+              for k in manifest_keys:
+                  dest = os.path.join("/problems_b2", k)
+                  if not os.path.exists(dest) or os.path.getsize(dest) == 0:
+                      os.makedirs(os.path.dirname(dest), exist_ok=True)
+                      tmp_dest = dest + ".tmp"
+                      s3.download_file(bucket, k, tmp_dest)
+                      os.replace(tmp_dest, dest)
+                      synced_count += 1
+                      print(f"[B2-Sync] Synced {k} from manifest")
+          else:
+              # Dự phòng duy nhất nếu Redis chưa có manifest
+              paginator = s3.get_paginator("list_objects_v2")
+              remote_files = {}
+              for page in paginator.paginate(Bucket=bucket):
+                  for obj in page.get("Contents", []):
+                      k = obj["Key"]
+                      if not k.endswith("/"):
+                          remote_files[k] = obj["Size"]
+
+              if r is not None and remote_files:
+                  try:
+                      r.sadd("vnoj:blob_manifest", *list(remote_files.keys()))
+                  except Exception:
+                      pass
+
+              for root, _, files in os.walk("/problems_b2"):
+                  for f in files:
+                      if f == ".blob_ver.txt":
+                          continue
+                      full = os.path.join(root, f)
+                      rel = os.path.relpath(full, "/problems_b2").replace("\\", "/")
+                      if rel not in remote_files:
+                          os.remove(full)
+
+              for k, size in remote_files.items():
+                  dest = os.path.join("/problems_b2", k)
+                  if not os.path.exists(dest) or os.path.getsize(dest) != size:
+                      os.makedirs(os.path.dirname(dest), exist_ok=True)
+                      tmp_dest = dest + ".tmp"
+                      s3.download_file(bucket, k, tmp_dest)
+                      os.replace(tmp_dest, dest)
+                      synced_count += 1
+                      print(f"[B2-Sync] Synced {k} ({size} bytes)")
 
           if remote_ver:
               with open(ver_file, "w") as f:
                   f.write(remote_ver)
-          print(f"[Blob-Sync] Completed (updated {synced_count} files, version={remote_ver or 'init'}).")
+          print(f"[B2-Sync] Completed (updated {synced_count} files, version={remote_ver or 'init'}).")
           EOF
 
-          # Chạy đồng bộ 1 lần duy nhất lúc khởi động ca
-          python3 /tmp/sync_b2.py --force
-          echo "=== Found Upstash Blob init.yml files ==="
+          # Bỏ --force: chỉ tải về nếu version trên Redis khác với cache đã lưu từ ca trước
+          python3 /tmp/sync_b2.py
+          echo "=== Found Backblaze B2 init.yml files ==="
           find /problems_b2 -name 'init.yml'
 
       - name: Build Local VNOJ Protocol v2 Judge Image
@@ -141,7 +197,7 @@ jobs:
           printf '%s\n' \
             'FROM vnoj/judge-tiervnoj:latest' \
             'USER root' \
-            'RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git gcc g++ fp-compiler cython3 python3-dev python3-setuptools python3-wheel python3-yaml libseccomp-dev && rm -rf /judge && git clone --depth 1 --recurse-submodules https://github.com/vnoi-admin/judge-server.git /judge && python3 -c "p = \"/judge/dmoj/packet.py\"; s = open(p).read(); s = s.replace(\"\x27version\x27: version,\", \"\x27version\x27: 2,\").replace(\"\x27storages\x27: storages,\", \"\x27storages\x27: storages or [{\x27id\x27: \x27local\x27, \x27name\x27: \x27local\x27}, {\x27id\x27: \x27b2\x27, \x27name\x27: \x27b2\x27}],\"); open(p, \"w\").write(s)" && /usr/bin/python3 -m pip install --no-cache-dir --break-system-packages --no-build-isolation boto3 upstash-blob -e /judge' \
+            'RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git gcc g++ fp-compiler cython3 python3-dev python3-setuptools python3-wheel python3-yaml libseccomp-dev && rm -rf /judge && git clone --depth 1 --recurse-submodules https://github.com/vnoi-admin/judge-server.git /judge && python3 -c "p = \"/judge/dmoj/packet.py\"; s = open(p).read(); s = s.replace(\"\x27version\x27: version,\", \"\x27version\x27: 2,\").replace(\"\x27storages\x27: storages,\", \"\x27storages\x27: storages or [{\x27id\x27: \x27local\x27, \x27name\x27: \x27local\x27}, {\x27id\x27: \x27b2\x27, \x27name\x27: \x27b2\x27}],\"); open(p, \"w\").write(s)" && /usr/bin/python3 -m pip install --no-cache-dir --break-system-packages --no-build-isolation boto3 -e /judge' \
             'RUN (dmoj-autoconf || /usr/bin/python3 -m dmoj.autoconf) > /tmp/auto.yml && python3 -c "import yaml, shutil; cfg = yaml.safe_load(open(\"/tmp/auto.yml\")) or {}; rt = cfg.setdefault(\"runtime\", {}); rt.pop(\"objc\", None); gpp = (rt.get(\"CPP17\") or {}).get(\"g++17\") or shutil.which(\"g++\") or \"/usr/bin/g++\"; fpc = (rt.get(\"PAS\") or {}).get(\"fpc\") or shutil.which(\"fpc\") or \"/usr/bin/fpc\"; rt[\"CPP20\"] = {\"g++20\": gpp}; rt[\"C++THEMIS\"] = {\"g++-themis\": gpp}; rt[\"PASTHEMIS\"] = {\"fpc-themis\": fpc}; cfg[\"problem_storage_globs\"] = [\"/problems/*\", \"/problems/*/\", \"/problems/**\", \"/problems/**/\", \"/problems_b2/*\", \"/problems_b2/*/\", \"/problems_b2/**\", \"/problems_b2/**/\"]; cfg[\"problem_storage_cache\"] = \"/tmp/problem_cache\"; cfg[\"storages\"] = [{\"id\": \"local\", \"name\": \"local\"}, {\"id\": \"b2\", \"name\": \"b2\"}]; yaml.safe_dump(cfg, open(\"/judge/judge.yml\", \"w\"))" && rm -f /tmp/auto.yml' \
             'RUN (id -u judge >/dev/null 2>&1 || useradd -m -s /bin/bash judge) && chown -R judge:judge /judge && rm -rf /var/lib/apt/lists/*' \
             'USER judge' \
@@ -155,7 +211,10 @@ jobs:
           BRIDGE_HOST: ${{ secrets.BRIDGE_HOST }}
           BRIDGE_PORT: ${{ secrets.BRIDGE_PORT }}
           TAILNET_DOMAIN: ${{ secrets.TAILNET_DOMAIN }}
-          UPSTASH_BLOB_TOKEN: ${{ secrets.UPSTASH_BLOB_TOKEN }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
+          B2_ENDPOINT_URL: ${{ secrets.B2_ENDPOINT_URL }}
+          B2_ACCESS_KEY_ID: ${{ secrets.B2_ACCESS_KEY_ID }}
+          B2_SECRET_ACCESS_KEY: ${{ secrets.B2_SECRET_ACCESS_KEY }}
           REDIS_URL: ${{ secrets.REDIS_URL }}
           RENDER_WEB_URL: ${{ secrets.RENDER_WEB_URL }}
         run: |
@@ -199,7 +258,10 @@ jobs:
               --dns=100.100.100.100 \
               --dns-search="$CLEAN_DOMAIN" \
               --dns-opt="ndots:99" \
-              -e UPSTASH_BLOB_TOKEN="$UPSTASH_BLOB_TOKEN" \
+              -e B2_BUCKET_NAME="$B2_BUCKET_NAME" \
+              -e B2_ENDPOINT_URL="$B2_ENDPOINT_URL" \
+              -e B2_ACCESS_KEY_ID="$B2_ACCESS_KEY_ID" \
+              -e B2_SECRET_ACCESS_KEY="$B2_SECRET_ACCESS_KEY" \
               -v /problems:/problems:ro \
               -v /problems_b2:/problems_b2:ro \
               -v /tmp/problem_cache:/tmp/problem_cache \
@@ -211,7 +273,7 @@ jobs:
           RELAY_TRIGGERED=0
           LAST_PING=0
           while [ $SECONDS -lt 19500 ]; do
-            # 0. Kiểm tra Redis mỗi 30s: chỉ gọi Upstash Blob khi có test case mới được upload/sửa trên Web
+            # 0. Kiểm tra Redis mỗi 30s: chỉ gọi Backblaze B2 khi có test case mới được upload/sửa trên Web
             python3 /tmp/sync_b2.py || true
 
             # 1. Ping giữ Render thức mỗi 10 phút (600 giây)
