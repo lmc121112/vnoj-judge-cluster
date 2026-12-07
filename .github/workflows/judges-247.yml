@@ -64,6 +64,7 @@ jobs:
           import re
           import sys
           import ssl
+          from concurrent.futures import ThreadPoolExecutor
           import boto3
 
           bucket = os.environ.get("B2_BUCKET_NAME", "").strip()
@@ -103,7 +104,7 @@ jobs:
               with open(ver_file, "r") as f:
                   local_ver = f.read().strip()
 
-          # Nếu không ép buộc (--force) và version trên Redis chưa đổi -> bỏ qua 100%, 0 lượt gọi Backblaze B2
+          # Bỏ qua 100% nếu version trên Redis không đổi (0 lượt B2)
           if not force and remote_ver and remote_ver == local_ver:
               raise SystemExit(0)
 
@@ -115,7 +116,15 @@ jobs:
               region_name=region_name,
           )
 
-          # Ưu tiên lấy danh sách file từ Redis Manifest (0 lượt Class C ListObjectsV2)
+          def _download_one(key):
+              dest = os.path.join("/problems_b2", key)
+              os.makedirs(os.path.dirname(dest), exist_ok=True)
+              tmp_dest = dest + ".tmp"
+              s3.download_file(bucket, key, tmp_dest)
+              os.replace(tmp_dest, dest)
+              return key
+
+          # Ưu tiên đọc danh sách file từ Redis Manifest (0 lượt Class C ListObjectsV2)
           manifest_keys = []
           if r is not None:
               try:
@@ -125,7 +134,7 @@ jobs:
               except Exception as e:
                   print(f"[B2-Sync] Manifest read warning: {e}")
 
-          synced_count = 0
+          to_download = []
           if manifest_keys:
               valid_set = set(manifest_keys)
               for root, _, files in os.walk("/problems_b2"):
@@ -140,12 +149,7 @@ jobs:
               for k in manifest_keys:
                   dest = os.path.join("/problems_b2", k)
                   if not os.path.exists(dest) or os.path.getsize(dest) == 0:
-                      os.makedirs(os.path.dirname(dest), exist_ok=True)
-                      tmp_dest = dest + ".tmp"
-                      s3.download_file(bucket, k, tmp_dest)
-                      os.replace(tmp_dest, dest)
-                      synced_count += 1
-                      print(f"[B2-Sync] Synced {k} from manifest")
+                      to_download.append(k)
           else:
               # Dự phòng duy nhất nếu Redis chưa có manifest
               paginator = s3.get_paginator("list_objects_v2")
@@ -174,12 +178,14 @@ jobs:
               for k, size in remote_files.items():
                   dest = os.path.join("/problems_b2", k)
                   if not os.path.exists(dest) or os.path.getsize(dest) != size:
-                      os.makedirs(os.path.dirname(dest), exist_ok=True)
-                      tmp_dest = dest + ".tmp"
-                      s3.download_file(bucket, k, tmp_dest)
-                      os.replace(tmp_dest, dest)
+                      to_download.append(k)
+
+          synced_count = 0
+          if to_download:
+              with ThreadPoolExecutor(max_workers=8) as pool:
+                  for synced_key in pool.map(_download_one, to_download):
                       synced_count += 1
-                      print(f"[B2-Sync] Synced {k} ({size} bytes)")
+                      print(f"[B2-Sync] Synced {synced_key}")
 
           if remote_ver:
               with open(ver_file, "w") as f:
@@ -187,7 +193,7 @@ jobs:
           print(f"[B2-Sync] Completed (updated {synced_count} files, version={remote_ver or 'init'}).")
           EOF
 
-          # Bỏ --force: chỉ tải về nếu version trên Redis khác với cache đã lưu từ ca trước
+          # Chạy không dùng --force: chỉ tải về nếu version trên Redis khác với cache ca trước
           python3 /tmp/sync_b2.py
           echo "=== Found Backblaze B2 init.yml files ==="
           find /problems_b2 -name 'init.yml'
@@ -272,9 +278,13 @@ jobs:
 
           RELAY_TRIGGERED=0
           LAST_PING=0
+          LAST_SYNC=0
           while [ $SECONDS -lt 19500 ]; do
-            # 0. Kiểm tra Redis mỗi 30s: chỉ gọi Backblaze B2 khi có test case mới được upload/sửa trên Web
-            python3 /tmp/sync_b2.py || true
+            # 0. Kiểm tra Redis mỗi 120s (2 phút): tiết kiệm 75% lệnh Upstash Redis
+            if [ $((SECONDS - LAST_SYNC)) -ge 120 ]; then
+              LAST_SYNC=$SECONDS
+              python3 /tmp/sync_b2.py || true
+            fi
 
             # 1. Ping giữ Render thức mỗi 10 phút (600 giây)
             if [ "${{ matrix.group.name }}" = "g1" ] && [ $((SECONDS - LAST_PING)) -ge 600 ]; then
