@@ -2,10 +2,16 @@ name: VNOJ 20 Judges Cluster 24/7
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '15 */5 * * *'
 
 permissions:
   actions: write
   contents: read
+
+concurrency:
+  group: vnoj-20-judges-cluster
+  cancel-in-progress: false
 
 jobs:
   run-judges:
@@ -33,7 +39,7 @@ jobs:
         with:
           oauth-client-id: ""
           authkey: ${{ secrets.TS_AUTHKEY }}
-          args: --hostname=gha-judge-${{ matrix.group.name }} --accept-routes
+          args: --hostname=gha-judge-${{ matrix.group.name }}-${{ github.run_id }} --accept-routes
 
       - name: Restore Cached Backblaze B2 Problems
         uses: actions/cache@v4
@@ -94,8 +100,6 @@ jobs:
                   import redis
                   r = redis.from_url(redis_url, decode_responses=True, socket_timeout=5)
                   remote_ver = r.get("vnoj:blob_version")
-                  if not remote_ver:
-                      print("[B2-Sync] Warning: Redis connected OK, but 'vnoj:blob_version' is None.")
               except Exception as e:
                   print(f"[B2-Sync] Redis connection error: {type(e).__name__}: {e}")
 
@@ -104,7 +108,6 @@ jobs:
               with open(ver_file, "r") as f:
                   local_ver = f.read().strip()
 
-          # Bỏ qua 100% nếu version trên Redis không đổi (0 lượt B2)
           if not force and remote_ver and remote_ver == local_ver:
               raise SystemExit(0)
 
@@ -124,7 +127,6 @@ jobs:
               os.replace(tmp_dest, dest)
               return key
 
-          # Ưu tiên đọc danh sách file từ Redis Manifest (0 lượt Class C ListObjectsV2)
           manifest_keys = []
           if r is not None:
               try:
@@ -151,7 +153,6 @@ jobs:
                   if not os.path.exists(dest) or os.path.getsize(dest) == 0:
                       to_download.append(k)
           else:
-              # Dự phòng duy nhất nếu Redis chưa có manifest
               paginator = s3.get_paginator("list_objects_v2")
               remote_files = {}
               for page in paginator.paginate(Bucket=bucket):
@@ -210,7 +211,7 @@ jobs:
             > Dockerfile.judge
           docker build -t vnoj-judge-v2:local -f Dockerfile.judge .
 
-      - name: Launch 5 Judges for 5h25m (Auto-Reconnect & Zero-Downtime Relay)
+      - name: Launch 5 Judges for 5h20m (Clean Stop Then Dispatch Next Shift)
         id: run_step
         env:
           BRIDGE_HOST: ${{ secrets.BRIDGE_HOST }}
@@ -221,13 +222,11 @@ jobs:
           B2_ACCESS_KEY_ID: ${{ secrets.B2_ACCESS_KEY_ID }}
           B2_SECRET_ACCESS_KEY: ${{ secrets.B2_SECRET_ACCESS_KEY }}
           REDIS_URL: ${{ secrets.REDIS_URL }}
-          RENDER_WEB_URL: ${{ secrets.RENDER_WEB_URL }}
         run: |
           SECONDS=0
           CLEAN_HOST=$(printf '%s' "$BRIDGE_HOST" | tr -d '[:space:]')
           CLEAN_PORT=$(printf '%s' "$BRIDGE_PORT" | tr -d '[:space:]')
           CLEAN_DOMAIN=$(printf '%s' "$TAILNET_DOMAIN" | tr -d '[:space:]')
-          WEB_URL="${RENDER_WEB_URL:-https://vnoj-web.onrender.com}"
 
           if [ -z "$JUDGES_CONFIG" ] || [ -z "$CLEAN_HOST" ] || [ -z "$CLEAN_PORT" ]; then
             echo "Missing required secrets (JUDGES_CONFIG, BRIDGE_HOST, or BRIDGE_PORT)"
@@ -275,37 +274,30 @@ jobs:
             sleep 15
           done
 
-          RELAY_TRIGGERED=0
-          LAST_PING=0
           LAST_SYNC=0
-          while [ $SECONDS -lt 19500 ]; do
-            # 0. Kiểm tra cập nhật mỗi 120s (2 phút): đồng bộ Git repo + B2 nếu có thay đổi
+          # Chạy đúng 5h20m (19200 giây)
+          while [ $SECONDS -lt 19200 ]; do
             if [ $((SECONDS - LAST_SYNC)) -ge 120 ]; then
               LAST_SYNC=$SECONDS
               git -C /problems pull --ff-only -q 2>/dev/null || true
               python3 /tmp/sync_b2.py || true
             fi
-
-            # 1. Ping giữ Render thức mỗi 10 phút (600 giây)
-            if [ "${{ matrix.group.name }}" = "g1" ] && [ $((SECONDS - LAST_PING)) -ge 600 ]; then
-              LAST_PING=$SECONDS
-              curl -s -o /dev/null -m 10 "${WEB_URL%/}/healthz/" || true
-            fi
-
-            # 2. Kích hoạt ca relay tiếp theo ở mốc 5h19p (19140 giây)
-            if [ $RELAY_TRIGGERED -eq 0 ] && [ $SECONDS -ge 19140 ]; then
-              RELAY_TRIGGERED=1
-              if [ "${{ matrix.group.name }}" = "g1" ]; then
-                echo "Triggering next 24/7 relay session at ${SECONDS}s..."
-                curl -sS -f -X POST \
-                  -H "Accept: application/vnd.github+json" \
-                  -H "Authorization: Bearer ${{ secrets.RELAY_PAT || secrets.GITHUB_TOKEN }}" \
-                  "https://api.github.com/repos/${{ github.repository }}/actions/workflows/judges-247.yml/dispatches" \
-                  -d '{"ref":"main"}' || echo "Warning: Relay dispatch failed"
-              fi
-            fi
             sleep 30
           done
 
-          echo "Stopping containers gracefully at ${SECONDS}s..."
-          docker kill $(docker ps -q --filter "name=judge-") 2>/dev/null || true
+          # 1. Ngắt sạch toàn bộ container cũ trước để giải phóng tên trên Bridged
+          echo "Stopping all old judge containers cleanly at ${SECONDS}s..."
+          docker stop -t 5 $(docker ps -q --filter "name=judge-") 2>/dev/null || true
+
+          # 2. Chờ 10 giây cho các nhóm đồng loạt ngắt xong, sau đó g1 mới gọi ca mới
+          if [ "${{ matrix.group.name }}" = "g1" ]; then
+            sleep 10
+            echo "All old containers stopped. Triggering next shift..."
+            HTTP_CODE=$(curl -sS -o /tmp/dispatch_res.txt -w "%{http_code}" -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${{ secrets.RELAY_PAT || secrets.GITHUB_TOKEN }}" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/judges-247.yml/dispatches" \
+              -d '{"ref":"main"}' || echo "000")
+            echo "Next shift dispatch HTTP status: ${HTTP_CODE}"
+            [ "$HTTP_CODE" != "204" ] && cat /tmp/dispatch_res.txt || true
+          fi
