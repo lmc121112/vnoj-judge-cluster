@@ -63,7 +63,6 @@ jobs:
           import os
           import re
           import sys
-          import ssl
           from concurrent.futures import ThreadPoolExecutor
           import boto3
 
@@ -83,21 +82,22 @@ jobs:
           region_name = m_region.group(1) if m_region else "us-west-004"
 
           force = "--force" in sys.argv
-          redis_url = os.environ.get("REDIS_URL")
+          redis_url = os.environ.get("REDIS_URL", "").strip()
           ver_file = "/problems_b2/.blob_ver.txt"
           remote_ver = None
           r = None
 
-          if redis_url:
+          if not redis_url:
+              print("[B2-Sync] Warning: REDIS_URL secret is empty!")
+          else:
               try:
                   import redis
-                  kwargs = {"decode_responses": True, "socket_timeout": 5}
-                  if redis_url.startswith("rediss://"):
-                      kwargs["ssl_cert_reqs"] = ssl.CERT_NONE
-                  r = redis.from_url(redis_url, **kwargs)
+                  r = redis.from_url(redis_url, decode_responses=True, socket_timeout=5)
                   remote_ver = r.get("vnoj:blob_version")
+                  if not remote_ver:
+                      print("[B2-Sync] Warning: Redis connected OK, but 'vnoj:blob_version' is None.")
               except Exception as e:
-                  print(f"[B2-Sync] Redis check warning: {e}")
+                  print(f"[B2-Sync] Redis connection error: {type(e).__name__}: {e}")
 
           local_ver = ""
           if os.path.exists(ver_file):
@@ -193,7 +193,6 @@ jobs:
           print(f"[B2-Sync] Completed (updated {synced_count} files, version={remote_ver or 'init'}).")
           EOF
 
-          # Chạy không dùng --force: chỉ tải về nếu version trên Redis khác với cache ca trước
           python3 /tmp/sync_b2.py
           echo "=== Found Backblaze B2 init.yml files ==="
           find /problems_b2 -name 'init.yml'
@@ -280,9 +279,10 @@ jobs:
           LAST_PING=0
           LAST_SYNC=0
           while [ $SECONDS -lt 19500 ]; do
-            # 0. Kiểm tra Redis mỗi 120s (2 phút): tiết kiệm 75% lệnh Upstash Redis
+            # 0. Kiểm tra cập nhật mỗi 120s (2 phút): đồng bộ Git repo + B2 nếu có thay đổi
             if [ $((SECONDS - LAST_SYNC)) -ge 120 ]; then
               LAST_SYNC=$SECONDS
+              git -C /problems pull --ff-only -q 2>/dev/null || true
               python3 /tmp/sync_b2.py || true
             fi
 
