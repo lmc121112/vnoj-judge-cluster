@@ -39,6 +39,27 @@ jobs:
           mkdir -p "${{ github.workspace }}/.problems_git" "${{ github.workspace }}/.problems_b2" "${{ github.workspace }}/.problem_cache"
           chmod -R 777 "${{ github.workspace }}/.problems_git" "${{ github.workspace }}/.problems_b2" "${{ github.workspace }}/.problem_cache"
 
+      - name: Fetch Current B2 Blob Version
+        id: blob_ver
+        env:
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+        run: |
+          python3 -m pip install -q redis || true
+          VER=$(python3 -c '
+          import os, redis
+          url = os.environ.get("REDIS_URL", "").strip()
+          if url:
+              try:
+                  r = redis.from_url(url, decode_responses=True, socket_timeout=5)
+                  print(r.get("vnoj:blob_version") or "init")
+              except Exception:
+                  print("init")
+          else:
+              print("init")
+          ')
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved B2 blob version: ${VER}"
+
       - name: Connect Tailscale Personal Network
         uses: tailscale/github-action@v2
         with:
@@ -50,10 +71,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.problems_b2
-          key: vnoj-b2-problems-v2-${{ matrix.group.name }}-${{ github.run_id }}
+          key: vnoj-b2-problems-fixed-${{ steps.blob_ver.outputs.version }}
           restore-keys: |
-            vnoj-b2-problems-v2-${{ matrix.group.name }}-
+            vnoj-b2-problems-fixed-
             vnoj-b2-problems-v2-
+            vnoj-b2-problems-
 
       - name: Clone Problem Test Cases & Setup Smart B2 Sync
         env:
@@ -76,7 +98,6 @@ jobs:
           import sys
           from concurrent.futures import ThreadPoolExecutor
           import boto3
-          from botocore.config import Config
           from botocore.exceptions import ClientError
 
           b2_dir = os.environ.get("B2_CACHE_DIR", "").strip()
@@ -131,7 +152,6 @@ jobs:
               aws_access_key_id=access_key,
               aws_secret_access_key=secret_key,
               region_name=region_name,
-              config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
           )
 
           def _download_one(key):
@@ -240,7 +260,7 @@ jobs:
             'FROM vnoj/judge-tiervnoj:latest' \
             'USER root' \
             'RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git gcc g++ fp-compiler cython3 python3-dev python3-setuptools python3-wheel python3-yaml libseccomp-dev && rm -rf /judge && git clone --depth 1 --recurse-submodules https://github.com/vnoi-admin/judge-server.git /judge && python3 -c "p = \"/judge/dmoj/packet.py\"; s = open(p).read(); s = s.replace(\"\x27version\x27: version,\", \"\x27version\x27: 2,\").replace(\"\x27storages\x27: storages,\", \"\x27storages\x27: storages or [{\x27id\x27: \x27local\x27, \x27name\x27: \x27local\x27}, {\x27id\x27: \x27b2\x27, \x27name\x27: \x27b2\x27}],\"); open(p, \"w\").write(s)" && /usr/bin/python3 -m pip install --no-cache-dir --break-system-packages --no-build-isolation boto3 -e /judge' \
-            'RUN (dmoj-autoconf || /usr/bin/python3 -m dmoj.autoconf) > /tmp/auto.yml && python3 -c "import yaml, shutil; cfg = yaml.safe_load(open(\"/tmp/auto.yml\")) or {}; rt = cfg.setdefault(\"runtime\", {}); rt.pop(\"objc\", None); gpp = (rt.get(\"CPP17\") or {}).get(\"g++17\") or shutil.which(\"g++\") or \"/usr/bin/g++\"; fpc = (rt.get(\"PAS\") or {}).get(\"fpc\") or shutil.which(\"fpc\") or \"/usr/bin/fpc\"; rt[\"CPP20\"] = {\"g++20\": gpp}; rt[\"C++THEMIS\"] = {\"g++-themis\": gpp}; rt[\"PASTHEMIS\"] = {\"fpc-themis\": fpc}; cfg[\"problem_storage_globs\"] = {\"local\": [\"/problems/*\", \"/problems/**\"], \"b2\": [\"/problems_b2/*\", \"/problems_b2/**\"]}; cfg[\"problem_storage_cache\"] = \"/tmp/problem_cache\"; cfg[\"storages\"] = [{\"id\": \"local\", \"name\": \"local\"}, {\"id\": \"b2\", \"name\": \"b2\"}]; yaml.safe_dump(cfg, open(\"/judge/judge.yml\", \"w\"))" && rm -f /tmp/auto.yml' \
+            'RUN (dmoj-autoconf || /usr/bin/python3 -m dmoj.autoconf) > /tmp/auto.yml && python3 -c "import yaml, shutil; cfg = yaml.safe_load(open(\"/tmp/auto.yml\")) or {}; rt = cfg.setdefault(\"runtime\", {}); rt.pop(\"objc\", None); gpp = (rt.get(\"CPP17\") or {}).get(\"g++17\") or shutil.which(\"g++\") or \"/usr/bin/g++\"; fpc = (rt.get(\"PAS\") or {}).get(\"fpc\") or shutil.which(\"fpc\") or \"/usr/bin/fpc\"; rt[\"CPP20\"] = {\"g++20\": gpp}; rt[\"C++THEMIS\"] = {\"g++-themis\": gpp}; rt[\"PASTHEMIS\"] = {\"fpc-themis\": fpc}; cfg[\"problem_storage_globs\"] = [\"/problems/*\", \"/problems/*/\", \"/problems/**\", \"/problems/**/\", \"/problems_b2/*\", \"/problems_b2/*/\", \"/problems_b2/**\", \"/problems_b2/**/\"]; cfg[\"problem_storage_cache\"] = \"/tmp/problem_cache\"; cfg[\"storages\"] = [{\"id\": \"local\", \"name\": \"local\"}, {\"id\": \"b2\", \"name\": \"b2\"}]; yaml.safe_dump(cfg, open(\"/judge/judge.yml\", \"w\"))" && rm -f /tmp/auto.yml' \
             'RUN (id -u judge >/dev/null 2>&1 || useradd -m -s /bin/bash judge) && chown -R judge:judge /judge && rm -rf /var/lib/apt/lists/*' \
             'USER judge' \
             'ENTRYPOINT ["/bin/sh", "-c", "while true; do /usr/bin/python3 -m dmoj \"$@\"; echo \"[Judge] Disconnected from bridge, reconnecting in 5s...\"; sleep 5; done", "--"]' \
