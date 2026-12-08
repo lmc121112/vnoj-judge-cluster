@@ -34,6 +34,11 @@ jobs:
       JUDGES_CONFIG: ${{ secrets[matrix.group.secret_key] }}
 
     steps:
+      - name: Prepare Workspace Problem Directories
+        run: |
+          mkdir -p "${{ github.workspace }}/.problems_git" "${{ github.workspace }}/.problems_b2" "${{ github.workspace }}/.problem_cache"
+          chmod -R 777 "${{ github.workspace }}/.problems_git" "${{ github.workspace }}/.problems_b2" "${{ github.workspace }}/.problem_cache"
+
       - name: Connect Tailscale Personal Network
         uses: tailscale/github-action@v2
         with:
@@ -44,11 +49,11 @@ jobs:
       - name: Restore Cached Backblaze B2 Problems
         uses: actions/cache@v4
         with:
-          path: /problems_b2
-          key: vnoj-b2-problems-${{ matrix.group.name }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/.problems_b2
+          key: vnoj-b2-problems-v2-${{ matrix.group.name }}-${{ github.run_id }}
           restore-keys: |
-            vnoj-b2-problems-${{ matrix.group.name }}-
-            vnoj-b2-problems-
+            vnoj-b2-problems-v2-${{ matrix.group.name }}-
+            vnoj-b2-problems-v2-
 
       - name: Clone Problem Test Cases & Setup Smart B2 Sync
         env:
@@ -57,12 +62,12 @@ jobs:
           B2_ACCESS_KEY_ID: ${{ secrets.B2_ACCESS_KEY_ID }}
           B2_SECRET_ACCESS_KEY: ${{ secrets.B2_SECRET_ACCESS_KEY }}
           REDIS_URL: ${{ secrets.REDIS_URL }}
+          LOCAL_GIT_DIR: ${{ github.workspace }}/.problems_git
+          B2_CACHE_DIR: ${{ github.workspace }}/.problems_b2
         run: |
-          sudo mkdir -p /problems /problems_b2 /tmp/problem_cache
-          sudo chmod -R 777 /problems /problems_b2 /tmp/problem_cache
-          git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" /problems
+          git clone --depth 1 "${{ secrets.PROBLEMS_REPO }}" "$LOCAL_GIT_DIR"
           echo "=== Found local init.yml files ==="
-          find /problems -name 'init.yml'
+          find "$LOCAL_GIT_DIR" -name 'init.yml'
 
           python3 -m pip install -q boto3 redis || true
           cat << 'EOF' > /tmp/sync_b2.py
@@ -71,7 +76,13 @@ jobs:
           import sys
           from concurrent.futures import ThreadPoolExecutor
           import boto3
+          from botocore.config import Config
           from botocore.exceptions import ClientError
+
+          b2_dir = os.environ.get("B2_CACHE_DIR", "").strip()
+          if not b2_dir:
+              raise SystemExit("[B2-Sync] Missing B2_CACHE_DIR")
+          os.makedirs(b2_dir, exist_ok=True)
 
           bucket = os.environ.get("B2_BUCKET_NAME", "").strip()
           endpoint = os.environ.get("B2_ENDPOINT_URL", "").strip()
@@ -90,13 +101,11 @@ jobs:
 
           force = "--force" in sys.argv
           redis_url = os.environ.get("REDIS_URL", "").strip()
-          ver_file = "/problems_b2/.blob_ver.txt"
+          ver_file = os.path.join(b2_dir, ".blob_ver.txt")
           remote_ver = None
           r = None
 
-          if not redis_url:
-              print("[B2-Sync] Warning: REDIS_URL secret is empty!")
-          else:
+          if redis_url:
               try:
                   import redis
                   r = redis.from_url(redis_url, decode_responses=True, socket_timeout=5)
@@ -109,7 +118,11 @@ jobs:
               with open(ver_file, "r") as f:
                   local_ver = f.read().strip()
 
-          if not force and remote_ver and remote_ver == local_ver:
+          has_local_files = any(
+              entry.name != ".blob_ver.txt" for entry in os.scandir(b2_dir)
+          )
+
+          if not force and remote_ver and remote_ver == local_ver and has_local_files:
               raise SystemExit(0)
 
           s3 = boto3.client(
@@ -118,11 +131,12 @@ jobs:
               aws_access_key_id=access_key,
               aws_secret_access_key=secret_key,
               region_name=region_name,
+              config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
           )
 
           def _download_one(key):
               clean_key = key.lstrip("/")
-              dest = os.path.join("/problems_b2", clean_key)
+              dest = os.path.join(b2_dir, clean_key)
               os.makedirs(os.path.dirname(dest), exist_ok=True)
               tmp_dest = dest + ".tmp"
               try:
@@ -131,10 +145,11 @@ jobs:
                   return clean_key
               except ClientError as e:
                   code = str(e.response.get("Error", {}).get("Code", ""))
-                  print(f"[B2-Sync] Skip & clean invalid key '{key}' (HTTP {code})")
+                  msg = str(e.response.get("Error", {}).get("Message", ""))
+                  print(f"[B2-Sync] Error downloading '{clean_key}': HTTP {code} - {msg}")
                   if os.path.exists(tmp_dest):
                       os.remove(tmp_dest)
-                  if code in ("403", "404", "NoSuchKey", "AccessDenied") and r is not None:
+                  if code in ("404", "NoSuchKey") and r is not None:
                       try:
                           r.srem("vnoj:blob_manifest", key, clean_key)
                       except Exception:
@@ -146,67 +161,60 @@ jobs:
               try:
                   members = r.smembers("vnoj:blob_manifest")
                   if members:
-                      # Chuẩn hóa bỏ dấu '/' đầu nếu Redis còn lưu từ bản cũ
-                      normalized = []
-                      for raw_k in members:
-                          if not raw_k or raw_k.endswith("/"):
-                              continue
-                          ck = raw_k.lstrip("/")
-                          if ck != raw_k:
-                              try:
-                                  r.srem("vnoj:blob_manifest", raw_k)
-                                  r.sadd("vnoj:blob_manifest", ck)
-                              except Exception:
-                                  pass
-                          normalized.append(ck)
-                      manifest_keys = list(set(normalized))
+                      manifest_keys = list({k.lstrip("/") for k in members if k and not k.endswith("/")})
               except Exception as e:
                   print(f"[B2-Sync] Manifest read warning: {e}")
 
           to_download = []
           if manifest_keys:
               valid_set = set(manifest_keys)
-              for root, _, files in os.walk("/problems_b2"):
+              for root, _, files in os.walk(b2_dir):
                   for f in files:
                       if f == ".blob_ver.txt":
                           continue
                       full = os.path.join(root, f)
-                      rel = os.path.relpath(full, "/problems_b2").replace("\\", "/")
+                      rel = os.path.relpath(full, b2_dir).replace("\\", "/")
                       if rel not in valid_set:
                           os.remove(full)
 
               for k in manifest_keys:
-                  dest = os.path.join("/problems_b2", k)
+                  dest = os.path.join(b2_dir, k)
                   if not os.path.exists(dest) or os.path.getsize(dest) == 0:
                       to_download.append(k)
           else:
-              paginator = s3.get_paginator("list_objects_v2")
-              remote_files = {}
-              for page in paginator.paginate(Bucket=bucket):
-                  for obj in page.get("Contents", []):
-                      k = obj["Key"].lstrip("/")
-                      if not k.endswith("/"):
-                          remote_files[k] = obj["Size"]
+              print("[B2-Sync] Manifest empty in Redis, listing objects directly from Backblaze B2...")
+              try:
+                  paginator = s3.get_paginator("list_objects_v2")
+                  remote_files = {}
+                  for page in paginator.paginate(Bucket=bucket):
+                      for obj in page.get("Contents", []):
+                          k = obj["Key"].lstrip("/")
+                          if k and not k.endswith("/"):
+                              remote_files[k] = obj["Size"]
 
-              if r is not None and remote_files:
-                  try:
-                      r.sadd("vnoj:blob_manifest", *list(remote_files.keys()))
-                  except Exception:
-                      pass
+                  if r is not None and remote_files:
+                      try:
+                          r.sadd("vnoj:blob_manifest", *list(remote_files.keys()))
+                      except Exception:
+                          pass
 
-              for root, _, files in os.walk("/problems_b2"):
-                  for f in files:
-                      if f == ".blob_ver.txt":
-                          continue
-                      full = os.path.join(root, f)
-                      rel = os.path.relpath(full, "/problems_b2").replace("\\", "/")
-                      if rel not in remote_files:
-                          os.remove(full)
+                  for root, _, files in os.walk(b2_dir):
+                      for f in files:
+                          if f == ".blob_ver.txt":
+                              continue
+                          full = os.path.join(root, f)
+                          rel = os.path.relpath(full, b2_dir).replace("\\", "/")
+                          if rel not in remote_files:
+                              os.remove(full)
 
-              for k, size in remote_files.items():
-                  dest = os.path.join("/problems_b2", k)
-                  if not os.path.exists(dest) or os.path.getsize(dest) != size:
-                      to_download.append(k)
+                  for k, size in remote_files.items():
+                      dest = os.path.join(b2_dir, k)
+                      if not os.path.exists(dest) or os.path.getsize(dest) != size:
+                          to_download.append(k)
+              except ClientError as e:
+                  code = str(e.response.get("Error", {}).get("Code", ""))
+                  msg = str(e.response.get("Error", {}).get("Message", ""))
+                  print(f"[B2-Sync] Bucket list failed: HTTP {code} - {msg}")
 
           synced_count = 0
           if to_download:
@@ -216,7 +224,7 @@ jobs:
                           synced_count += 1
                           print(f"[B2-Sync] Synced {synced_key}")
 
-          if remote_ver:
+          if remote_ver and (synced_count > 0 or not to_download):
               with open(ver_file, "w") as f:
                   f.write(remote_ver)
           print(f"[B2-Sync] Completed (updated {synced_count} files, version={remote_ver or 'init'}).")
@@ -224,7 +232,7 @@ jobs:
 
           python3 /tmp/sync_b2.py
           echo "=== Found Backblaze B2 init.yml files ==="
-          find /problems_b2 -name 'init.yml'
+          find "$B2_CACHE_DIR" -name 'init.yml'
 
       - name: Build Local VNOJ Protocol v2 Judge Image
         run: |
@@ -232,7 +240,7 @@ jobs:
             'FROM vnoj/judge-tiervnoj:latest' \
             'USER root' \
             'RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git gcc g++ fp-compiler cython3 python3-dev python3-setuptools python3-wheel python3-yaml libseccomp-dev && rm -rf /judge && git clone --depth 1 --recurse-submodules https://github.com/vnoi-admin/judge-server.git /judge && python3 -c "p = \"/judge/dmoj/packet.py\"; s = open(p).read(); s = s.replace(\"\x27version\x27: version,\", \"\x27version\x27: 2,\").replace(\"\x27storages\x27: storages,\", \"\x27storages\x27: storages or [{\x27id\x27: \x27local\x27, \x27name\x27: \x27local\x27}, {\x27id\x27: \x27b2\x27, \x27name\x27: \x27b2\x27}],\"); open(p, \"w\").write(s)" && /usr/bin/python3 -m pip install --no-cache-dir --break-system-packages --no-build-isolation boto3 -e /judge' \
-            'RUN (dmoj-autoconf || /usr/bin/python3 -m dmoj.autoconf) > /tmp/auto.yml && python3 -c "import yaml, shutil; cfg = yaml.safe_load(open(\"/tmp/auto.yml\")) or {}; rt = cfg.setdefault(\"runtime\", {}); rt.pop(\"objc\", None); gpp = (rt.get(\"CPP17\") or {}).get(\"g++17\") or shutil.which(\"g++\") or \"/usr/bin/g++\"; fpc = (rt.get(\"PAS\") or {}).get(\"fpc\") or shutil.which(\"fpc\") or \"/usr/bin/fpc\"; rt[\"CPP20\"] = {\"g++20\": gpp}; rt[\"C++THEMIS\"] = {\"g++-themis\": gpp}; rt[\"PASTHEMIS\"] = {\"fpc-themis\": fpc}; cfg[\"problem_storage_globs\"] = [\"/problems/*\", \"/problems/*/\", \"/problems/**\", \"/problems/**/\", \"/problems_b2/*\", \"/problems_b2/*/\", \"/problems_b2/**\", \"/problems_b2/**/\"]; cfg[\"problem_storage_cache\"] = \"/tmp/problem_cache\"; cfg[\"storages\"] = [{\"id\": \"local\", \"name\": \"local\"}, {\"id\": \"b2\", \"name\": \"b2\"}]; yaml.safe_dump(cfg, open(\"/judge/judge.yml\", \"w\"))" && rm -f /tmp/auto.yml' \
+            'RUN (dmoj-autoconf || /usr/bin/python3 -m dmoj.autoconf) > /tmp/auto.yml && python3 -c "import yaml, shutil; cfg = yaml.safe_load(open(\"/tmp/auto.yml\")) or {}; rt = cfg.setdefault(\"runtime\", {}); rt.pop(\"objc\", None); gpp = (rt.get(\"CPP17\") or {}).get(\"g++17\") or shutil.which(\"g++\") or \"/usr/bin/g++\"; fpc = (rt.get(\"PAS\") or {}).get(\"fpc\") or shutil.which(\"fpc\") or \"/usr/bin/fpc\"; rt[\"CPP20\"] = {\"g++20\": gpp}; rt[\"C++THEMIS\"] = {\"g++-themis\": gpp}; rt[\"PASTHEMIS\"] = {\"fpc-themis\": fpc}; cfg[\"problem_storage_globs\"] = {\"local\": [\"/problems/*\", \"/problems/**\"], \"b2\": [\"/problems_b2/*\", \"/problems_b2/**\"]}; cfg[\"problem_storage_cache\"] = \"/tmp/problem_cache\"; cfg[\"storages\"] = [{\"id\": \"local\", \"name\": \"local\"}, {\"id\": \"b2\", \"name\": \"b2\"}]; yaml.safe_dump(cfg, open(\"/judge/judge.yml\", \"w\"))" && rm -f /tmp/auto.yml' \
             'RUN (id -u judge >/dev/null 2>&1 || useradd -m -s /bin/bash judge) && chown -R judge:judge /judge && rm -rf /var/lib/apt/lists/*' \
             'USER judge' \
             'ENTRYPOINT ["/bin/sh", "-c", "while true; do /usr/bin/python3 -m dmoj \"$@\"; echo \"[Judge] Disconnected from bridge, reconnecting in 5s...\"; sleep 5; done", "--"]' \
@@ -250,6 +258,9 @@ jobs:
           B2_ACCESS_KEY_ID: ${{ secrets.B2_ACCESS_KEY_ID }}
           B2_SECRET_ACCESS_KEY: ${{ secrets.B2_SECRET_ACCESS_KEY }}
           REDIS_URL: ${{ secrets.REDIS_URL }}
+          LOCAL_GIT_DIR: ${{ github.workspace }}/.problems_git
+          B2_CACHE_DIR: ${{ github.workspace }}/.problems_b2
+          PROBLEM_CACHE_DIR: ${{ github.workspace }}/.problem_cache
         run: |
           SECONDS=0
           CLEAN_HOST=$(printf '%s' "$BRIDGE_HOST" | tr -d '[:space:]')
@@ -294,9 +305,9 @@ jobs:
               -e B2_ENDPOINT_URL="$B2_ENDPOINT_URL" \
               -e B2_ACCESS_KEY_ID="$B2_ACCESS_KEY_ID" \
               -e B2_SECRET_ACCESS_KEY="$B2_SECRET_ACCESS_KEY" \
-              -v /problems:/problems:ro \
-              -v /problems_b2:/problems_b2:ro \
-              -v /tmp/problem_cache:/tmp/problem_cache \
+              -v "$LOCAL_GIT_DIR":/problems:ro \
+              -v "$B2_CACHE_DIR":/problems_b2:ro \
+              -v "$PROBLEM_CACHE_DIR":/tmp/problem_cache \
               vnoj-judge-v2:local \
               -c /judge/judge.yml -p "$CLEAN_PORT" "$CLEAN_HOST" "$J_NAME" "$J_KEY"
             sleep 15
@@ -307,7 +318,7 @@ jobs:
           while [ $SECONDS -lt 19200 ]; do
             if [ $((SECONDS - LAST_SYNC)) -ge 120 ]; then
               LAST_SYNC=$SECONDS
-              git -C /problems pull --ff-only -q 2>/dev/null || true
+              git -C "$LOCAL_GIT_DIR" pull --ff-only -q 2>/dev/null || true
               python3 /tmp/sync_b2.py || true
             fi
             sleep 30
