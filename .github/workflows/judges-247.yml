@@ -71,6 +71,7 @@ jobs:
           import sys
           from concurrent.futures import ThreadPoolExecutor
           import boto3
+          from botocore.exceptions import ClientError
 
           bucket = os.environ.get("B2_BUCKET_NAME", "").strip()
           endpoint = os.environ.get("B2_ENDPOINT_URL", "").strip()
@@ -120,19 +121,45 @@ jobs:
           )
 
           def _download_one(key):
-              dest = os.path.join("/problems_b2", key)
+              clean_key = key.lstrip("/")
+              dest = os.path.join("/problems_b2", clean_key)
               os.makedirs(os.path.dirname(dest), exist_ok=True)
               tmp_dest = dest + ".tmp"
-              s3.download_file(bucket, key, tmp_dest)
-              os.replace(tmp_dest, dest)
-              return key
+              try:
+                  s3.download_file(bucket, clean_key, tmp_dest)
+                  os.replace(tmp_dest, dest)
+                  return clean_key
+              except ClientError as e:
+                  code = str(e.response.get("Error", {}).get("Code", ""))
+                  print(f"[B2-Sync] Skip & clean invalid key '{key}' (HTTP {code})")
+                  if os.path.exists(tmp_dest):
+                      os.remove(tmp_dest)
+                  if code in ("403", "404", "NoSuchKey", "AccessDenied") and r is not None:
+                      try:
+                          r.srem("vnoj:blob_manifest", key, clean_key)
+                      except Exception:
+                          pass
+                  return None
 
           manifest_keys = []
           if r is not None:
               try:
                   members = r.smembers("vnoj:blob_manifest")
                   if members:
-                      manifest_keys = [k for k in members if k and not k.endswith("/")]
+                      # Chuẩn hóa bỏ dấu '/' đầu nếu Redis còn lưu từ bản cũ
+                      normalized = []
+                      for raw_k in members:
+                          if not raw_k or raw_k.endswith("/"):
+                              continue
+                          ck = raw_k.lstrip("/")
+                          if ck != raw_k:
+                              try:
+                                  r.srem("vnoj:blob_manifest", raw_k)
+                                  r.sadd("vnoj:blob_manifest", ck)
+                              except Exception:
+                                  pass
+                          normalized.append(ck)
+                      manifest_keys = list(set(normalized))
               except Exception as e:
                   print(f"[B2-Sync] Manifest read warning: {e}")
 
@@ -157,7 +184,7 @@ jobs:
               remote_files = {}
               for page in paginator.paginate(Bucket=bucket):
                   for obj in page.get("Contents", []):
-                      k = obj["Key"]
+                      k = obj["Key"].lstrip("/")
                       if not k.endswith("/"):
                           remote_files[k] = obj["Size"]
 
@@ -185,8 +212,9 @@ jobs:
           if to_download:
               with ThreadPoolExecutor(max_workers=8) as pool:
                   for synced_key in pool.map(_download_one, to_download):
-                      synced_count += 1
-                      print(f"[B2-Sync] Synced {synced_key}")
+                      if synced_key:
+                          synced_count += 1
+                          print(f"[B2-Sync] Synced {synced_key}")
 
           if remote_ver:
               with open(ver_file, "w") as f:
